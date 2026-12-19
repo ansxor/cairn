@@ -4,42 +4,38 @@ import type { ServerWebSocket } from 'bun'
 import { Effect, ManagedRuntime, Schema } from 'effect'
 import { webAsset } from '../../scripts/web'
 import { startAgent } from '../agents'
-import { startHookDispatcher } from '../automation'
+import { startHookDispatcher, type HookDispatcher } from '../automation'
 import { Hub, HubService, hubLayer } from '../core'
 import { syncHistory } from '../history'
 import { createMcpHttpHandler, type McpHttpHandler } from '../mcp'
 import { evaluate } from '../plugins'
 import {
-  ClientEventSchema,
-  MessageSchema,
-  PageInputSchema,
-  SpawnSchema,
-  TileSchema,
-  TicketInputSchema,
-  TicketPatchSchema,
-  ViewportSchema,
-  type AgentDriver,
-  type AgentEvent,
-  type AgentOptions,
-  type Backend,
-  type CheckResult,
-  type Diff,
-  type Driver,
-  type Page,
-  type PageInput,
-  type PageView,
-  type ProjectState,
-  type Role,
-  type SearchHit,
-  type ServerEvent,
-  type Spawn,
-  type Ticket,
-  type TicketComment,
-  type TicketInput,
-  type TicketPatch,
-  type Tile,
-  type Viewport,
-  type Workstream,
+    ClientEventSchema,
+    MessageSchema,
+    PageInputSchema,
+    SpawnSchema,
+    TileSchema,
+    TicketInputSchema,
+    TicketPatchSchema,
+    ViewportSchema,
+    type AgentDriver,
+    type AgentEvent,
+    type AgentOptions,
+    type Backend,
+    type CheckResult,
+    type Diff,
+    type Driver,
+    type Page,
+    type PageInput,
+    type PageView, type Role, type ServerEvent,
+    type Spawn,
+    type Ticket,
+    type TicketComment,
+    type TicketInput,
+    type TicketPatch,
+    type Tile,
+    type Viewport,
+    type Workstream
 } from '../shared'
 import { createCheckout, cleanCheckout, diff, runCheck, merge } from '../vcs'
 import { assetPath, attachAsset, renderPage } from '../wiki'
@@ -225,17 +221,11 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
     }
   }
 
-  let hooks: { notify: () => unknown; close: () => Promise<void> } | null = null
+  let hooks: HookDispatcher | null = null
   const broadcastRefresh = (): void => broadcast({ type: 'refresh' })
   const refresh = (): void => {
     broadcastRefresh()
-    if (hooks) {
-      try {
-        void hooks.notify()
-      } catch {
-        // Hook notification is best-effort and runs in the background.
-      }
-    }
+    void hooks?.notify()
   }
 
   const appendEvent = (channel: AgentChannel, event: AgentEvent): void => {
@@ -280,19 +270,8 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
   const safeCleanup = (workstream: Workstream): Effect.Effect<void> =>
     attemptPromise(() => deps.cleanCheckout(root, workstream), 500).pipe(Effect.catch(() => Effect.void))
 
-  const releaseClaimedTicket = (hub: Hub, ticketId: number, workstreamId: string): Effect.Effect<void> =>
-    Effect.sync(() => {
-      try {
-        const ticket = hub.ticket(ticketId)
-        if (!ticket || ticket.status !== 'claimed' || ticket.claimed_by !== workstreamId) return
-        hub.updateTicket(ticketId, { status: 'open' }, 'system')
-        hub.db
-          .query('UPDATE tickets SET claimed_by = NULL, checkout_id = NULL WHERE id = ? AND claimed_by = ?')
-          .run(ticketId, workstreamId)
-      } catch {
-        // Release is best-effort; the original spawn error is reported.
-      }
-    })
+  const releaseClaimedTicket = (hub: Hub, ticketId: number, workstreamId: string) =>
+    attempt(() => hub.releaseTicket(ticketId, workstreamId), 500)
 
   const parseJson = (request: Request): Effect.Effect<unknown, ServerError> =>
     Effect.tryPromise({
@@ -725,6 +704,7 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
       return new Response(Bun.file(filePath), {
         headers: {
           'Content-Type': asset.mime || 'application/octet-stream',
+          'Content-Security-Policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
           'Cache-Control': 'public, max-age=31536000, immutable',
           'X-Content-Type-Options': 'nosniff',
         },
@@ -865,7 +845,8 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
             appendEvent(channel, exited)
             broadcast({ type: 'agent', id: ws.id, event: exited })
           }
-          yield* safeCleanup(ws)
+          yield* attemptPromise(() => deps.cleanCheckout(root, ws))
+          if (ws.ticket_id !== null) yield* releaseClaimedTicket(hub, ws.ticket_id, ws.id)
           const archived: Workstream = { ...ws, status: 'archived' }
           yield* attempt(() => hub.saveWorkstream(archived), 500)
           yield* attempt(() => hub.log('workstream', 'human', `@${ws.id}`, 'discarded', { workstream: ws.id }), 500)
@@ -974,8 +955,11 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
 
   try {
     hooks = await startHookDispatcher(hub, broadcastRefresh)
-  } catch {
-    hooks = null
+  } catch (error) {
+    await server.stop(true)
+    await mcpHandler?.close()
+    await runtime.dispose()
+    throw error
   }
 
   let lastDataVersion = readDataVersion(hub)

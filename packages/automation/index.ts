@@ -41,7 +41,12 @@ export async function hookCommand(hub: Hub, args: string[]): Promise<unknown> {
   throw new Error('hook list | register ID EVENT FILE | remove ID | fire ID | signal NAME [JSON]')
 }
 
-export async function startHookDispatcher(hub: Hub, refresh: () => void) {
+export interface HookDispatcher {
+  notify(): Promise<void> | undefined
+  close(): Promise<void>
+}
+
+export async function startHookDispatcher(hub: Hub, refresh: () => void): Promise<HookDispatcher> {
   const directory = join(hub.root, '.cairn', 'plugins', 'hooks')
   const events = hub.db.query<TimelineEvent, [number]>('SELECT * FROM timeline_events WHERE id > ? ORDER BY id LIMIT 100')
   const suspended = new Set<string>()
@@ -92,7 +97,7 @@ export async function startHookDispatcher(hub: Hub, refresh: () => void) {
   if (existsSync(directory)) {
     for (const result of await resumeHooks(hub)) record(result)
   }
-  return {
+  const dispatcher: HookDispatcher = {
     notify() {
       if (stopped) return
       if (!existsSync(directory)) {
@@ -105,7 +110,7 @@ export async function startHookDispatcher(hub: Hub, refresh: () => void) {
           hub.log('hook_error', actorPrefix, 'hooks', 'Hook dispatch failed; check the local hook definitions')
         })))).finally(() => {
           running = undefined
-          if (dirty) this.notify()
+          if (dirty) dispatcher.notify()
         })
       }
       return running
@@ -115,4 +120,5 @@ export async function startHookDispatcher(hub: Hub, refresh: () => void) {
       await running
     },
   }
+  return dispatcher
 }

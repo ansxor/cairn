@@ -234,6 +234,7 @@ export async function startOmpRpcDriver(
     const type = typeof frame.type === 'string' ? frame.type : ''
     switch (type) {
       case 'ready':
+        restoreOnce()
         if (!workPending) setStatus('idle')
         break
       case 'agent_start':

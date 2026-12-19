@@ -512,7 +512,8 @@ function boardCommand(flags: ParsedArgs, io: CliIO, root: string): Effect.Effect
         return yield* post(channel, body)
       }
       if (sub === 'read' || sub === 'list') {
-        const channel = rest[0] ?? flag(flags, 'channel')
+        const channelInput = rest[0] ?? flag(flags, 'channel')
+        const channel = channelInput && !channelInput.startsWith('#') ? `#${channelInput}` : channelInput
         const messages = yield* cliGuard(() => hub.messages(channel))
         if (flags.bools.has('json')) {
           printJson(io, messages)
@@ -538,7 +539,8 @@ function boardCommand(flags: ParsedArgs, io: CliIO, root: string): Effect.Effect
         }
         return
       }
-      const channel = flag(flags, 'channel')
+      const channelInput = flag(flags, 'channel')
+      const channel = channelInput && !channelInput.startsWith('#') ? `#${channelInput}` : channelInput
       const messages = yield* cliGuard(() => hub.messages(channel))
       if (flags.bools.has('json')) {
         printJson(io, messages)
@@ -570,15 +572,20 @@ function timelineCommand(flags: ParsedArgs, io: CliIO, root: string): Effect.Eff
   )
 }
 
-async function checkHealth(io: CliIO, url: string): Promise<boolean> {
+async function checkHealth(io: CliIO, url: string, root: string): Promise<boolean> {
+  let data: unknown
   try {
     const response = await io.fetch(`${url}/api/health`, { signal: AbortSignal.timeout(800) })
     if (!response.ok) return false
-    const data: unknown = await response.json()
-    return data !== null && typeof data === 'object' && 'ok' in data && data.ok === true
+    data = await response.json()
   } catch {
     return false
   }
+  if (!data || typeof data !== 'object' || !('ok' in data) || data.ok !== true) return false
+  if (!('root' in data) || data.root !== root) {
+    throw new Error(`A different project is running at ${url}; select a different port with --port`)
+  }
+  return true
 }
 
 function spawnCommand(flags: ParsedArgs, io: CliIO, root: string): Effect.Effect<void, CliError> {
@@ -628,7 +635,7 @@ function spawnCommand(flags: ParsedArgs, io: CliIO, root: string): Effect.Effect
       body.role = role
     }
 
-    let healthy = yield* Effect.promise(() => checkHealth(io, url))
+    let healthy = yield* cliGuardPromise(() => checkHealth(io, url, root))
     if (!healthy) {
       let startPort = parsedPort
       let startHost = '127.0.0.1'
@@ -644,7 +651,7 @@ function spawnCommand(flags: ParsedArgs, io: CliIO, root: string): Effect.Effect
       io.startBackground({ root, port: startPort, host: startHost })
       for (let attempt = 0; attempt < 60; attempt++) {
         if (attempt > 0) yield* Effect.promise(() => io.sleep(100))
-        healthy = yield* Effect.promise(() => checkHealth(io, url))
+        healthy = yield* cliGuardPromise(() => checkHealth(io, url, root))
         if (healthy) break
       }
       if (!healthy) return yield* cliFail(`failed to start cairn ui at ${url}`)
@@ -657,7 +664,7 @@ function spawnCommand(flags: ParsedArgs, io: CliIO, root: string): Effect.Effect
         body: JSON.stringify(body),
       })
       const text = await res.text()
-      let parsed: unknown = null
+      let parsed: unknown
       try {
         parsed = text ? JSON.parse(text) : null
       } catch {

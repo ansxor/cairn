@@ -347,8 +347,6 @@ function cherryPickOvnfs(
   ws: Workstream,
 ): Effect.Effect<CheckResult, VcsCommandError> {
   return Effect.gen(function* () {
-    const rootHeadRes = yield* gitRead(root, ["rev-parse", "--verify", "HEAD"]);
-    const rootHead = rootHeadRes.stdout.trim();
     const fetch = yield* gitRead(root, ["fetch", ws.path, ws.branch]);
     if (fetch.code !== 0) return failResult(combinedOutput(fetch));
     const range = yield* gitRead(root, [
@@ -367,10 +365,7 @@ function cherryPickOvnfs(
       ...commits,
     ]);
     if (picked.code === 0) return okResult(combinedOutput(picked));
-    const abort = yield* gitWrite(root, ["cherry-pick", "--abort"]);
-    if (abort.code !== 0) {
-      yield* gitWrite(root, ["reset", "--hard", rootHead]);
-    }
+    yield* gitWrite(root, ["cherry-pick", "--abort"]);
     return failResult(combinedOutput(picked));
   });
 }

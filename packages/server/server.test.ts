@@ -8,6 +8,8 @@ import type {
   AgentEvent,
   AgentOptions,
   CheckResult,
+  PageView,
+  ProjectState,
   ServerEvent,
   Workstream,
 } from '../shared'
@@ -128,18 +130,18 @@ afterEach(async () => {
   }
 })
 
-async function api(
+async function api<T = Record<string, unknown>>(
   base: string,
   path: string,
   method = 'GET',
   body?: unknown,
-): Promise<{ status: number; data: any }> {
+): Promise<{ status: number; data: T }> {
   const response = await fetch(`${base}${path}`, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
-  return { status: response.status, data: await response.json() }
+  return { status: response.status, data: await response.json() as T }
 }
 
 interface SocketHarness {
@@ -178,10 +180,10 @@ describe('cairn server', () => {
     const fake = makeFakeDeps()
     const { server } = await boot(fake.deps)
 
-    const state = await api(server.url, '/api/state')
+    const state = await api<ProjectState>(server.url, '/api/state')
     expect(state.status).toBe(200)
     expect(state.data.canvas.id).toBe('default')
-    expect(state.data.pages.some((page: any) => page.slug === 'home')).toBe(true)
+    expect(state.data.pages.some(page => page.slug === 'home')).toBe(true)
     expect(state.data.tickets).toEqual([])
 
     const evilOrigin = await fetch(`${server.url}/api/state`, {
@@ -202,7 +204,7 @@ describe('cairn server', () => {
     expect(page.status).toBe(200)
     expect(page.data.slug).toBe('design')
     expect(page.data.rev).toBe(1)
-    const view = await api(server.url, '/api/page?slug=design')
+    const view = await api<PageView>(server.url, '/api/page?slug=design')
     expect(view.status).toBe(200)
     expect(view.data.page.body).toBe('See [[home]] and #1')
     expect(typeof view.data.html).toBe('string')
@@ -271,6 +273,7 @@ describe('cairn server', () => {
     expect(asset.filename).toBe('art.txt')
     expect(asset.mime).toBe('text/plain')
     const download = await fetch(`${server.url}/api/assets/${asset.id}`)
+    expect(download.headers.get('Content-Security-Policy')).toContain('sandbox')
     expect(download.status).toBe(200)
     expect(await download.text()).toBe('hello art')
 
@@ -291,8 +294,8 @@ describe('cairn server', () => {
     expect(savedTile.data.id).toBe('tile-test')
     const savedViewport = await api(server.url, '/api/viewport', 'PUT', { x: 10, y: 20, zoom: 1.5 })
     expect(savedViewport.status).toBe(200)
-    const after = await api(server.url, '/api/state')
-    expect(after.data.canvas.tiles.some((item: any) => item.id === 'tile-test')).toBe(true)
+    const after = await api<ProjectState>(server.url, '/api/state')
+    expect(after.data.canvas.tiles.some(item => item.id === 'tile-test')).toBe(true)
     expect(after.data.canvas.viewport).toEqual({ x: 10, y: 20, zoom: 1.5 })
 
     const invalid = await api(server.url, '/api/tickets', 'POST', { title: '' })
@@ -503,8 +506,9 @@ describe('cairn server', () => {
 
   test('discard closes the agent, cleans the checkout, and archives the workstream', async () => {
     const fake = makeFakeDeps()
-    const { root, server } = await boot(fake.deps)
-    const spawned = await api(server.url, '/api/spawn', 'POST', { driver: 'pty', cmd: 'sh' })
+    const { server } = await boot(fake.deps)
+    const ticket = server.hub.createTicket({ title: 'Retry after discard' })
+    const spawned = await api(server.url, '/api/spawn', 'POST', { driver: 'pty', cmd: 'sh', ticket_id: ticket.id })
     expect(spawned.status).toBe(200)
     const ws = spawned.data as Workstream
     const agent = fake.agents.get(ws.id)!
@@ -516,6 +520,6 @@ describe('cairn server', () => {
     expect(server.hub.workstream(ws.id)!.status).toBe('archived')
     const state = server.hub.state()
     expect(state.workstreams.find((item) => item.id === ws.id)!.status).toBe('archived')
-    expect(root.length).toBeGreaterThan(0)
+    expect(server.hub.readyTickets()).toEqual([expect.objectContaining({ id: ticket.id, claimed_by: null })])
   })
 })

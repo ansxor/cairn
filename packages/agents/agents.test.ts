@@ -104,6 +104,8 @@ function writeMockRpc(dir: string): string {
 const write = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n')
 const role = process.env.CAIRN_ROLE || 'missing'
 const ticket = process.env.CAIRN_TICKET_ID || 'missing'
+const { mcpServers } = await Bun.file('.omp/mcp.json').json()
+await Bun.write('loaded-servers.json', JSON.stringify(Object.keys(mcpServers).sort()))
 write({ type: 'ready', protocolVersion: 1, supportedProtocolVersions: [1], maxFrameBytes: 1048576, maxReassembledFrameBytes: 67108864 })
 write({ type: 'available_commands_update', commands: [] })
 let pending = null
@@ -250,12 +252,9 @@ test('omp-rpc driver parses streaming events, approvals, cost, env, and lifecycl
   })
   const driver = await startAgent(opts, log.push)
   try {
-    const injectionPath = join(dir, '.omp/mcp.json')
-    expect(existsSync(injectionPath)).toBe(true)
-    const injected = JSON.parse(readFileSync(injectionPath, 'utf8')) as { mcpServers: Record<string, unknown> }
-    expect(Object.keys(injected.mcpServers).sort()).toEqual(['beads', 'cairn'])
-
     const approval = await log.waitFor((items) => items.find((event) => event.type === 'ApprovalRequest'))
+    expect(await Bun.file(join(dir, 'loaded-servers.json')).json()).toEqual(['beads', 'cairn'])
+    expect(existsSync(join(dir, '.omp/mcp.json'))).toBe(false)
     expect(approval).toMatchObject({ type: 'ApprovalRequest', id: 'appr-1', text: 'Allow command?' })
     expect(log.items.some((event) => event.type === 'StatusChange' && event.status === 'working')).toBe(true)
     expect(log.items.some((event) => event.type === 'StatusChange' && event.status === 'waiting-approval')).toBe(true)

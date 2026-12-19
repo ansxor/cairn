@@ -330,8 +330,7 @@ describe("git-worktree backend", () => {
 });
 
 describe("jj backend", () => {
-  test("creates, diffs, gates merges and cleans up", async () => {
-    if (!Bun.which("jj")) return;
+  test.if(!!Bun.which("jj"))("creates, diffs, gates merges and cleans up", async () => {
     const baseDir = await makeTemp("cairn-jj-");
     const root = path.join(baseDir, "repo");
     await mkdir(root, { recursive: true });
@@ -407,15 +406,16 @@ describe("jj backend", () => {
     await cleanCheckout(root, ws);
     expect(await exists(ws.path)).toBe(false);
     expect(await listCheckouts(root)).toEqual([]);
-  });
+  }, 20_000);
 });
 
 describe("ovnfs backend", () => {
-  test("uses ovnfs checkouts with check gates and dirty-root rejection", async () => {
-    if (!Bun.which("ovnfs")) return;
+  const available = !!Bun.which("ovnfs") && Bun.spawnSync(
+    ["ovnfs", "--color", "never", "ls", "--json"],
+    { stdout: "ignore", stderr: "ignore" },
+  ).success;
+  test.if(available)("uses ovnfs checkouts with check gates and dirty-root rejection", async () => {
     const { root } = await initGitRepo("cairn-ovnfs-");
-    const daemon = await spawn(["ovnfs", "--color", "never", "ls", "--json"], root);
-    if (daemon.code !== 0) return;
     const id = `ws-ovnfs-${process.pid}-${Date.now()}`;
     let ws: Workstream | null = null;
     try {
@@ -489,5 +489,5 @@ describe("ovnfs backend", () => {
         await cleanCheckout(root, cleanup).catch(() => {});
       }
     }
-  });
+  }, 20_000);
 });

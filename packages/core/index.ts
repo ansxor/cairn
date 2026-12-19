@@ -1051,6 +1051,19 @@ export class Hub {
     })
   }
 
+  releaseTicket(id: number, owner: string): void {
+    this.tx(() => {
+      const changed = this.run(
+        `UPDATE tickets SET status = 'open', claimed_by = NULL, checkout_id = NULL, updated_at = ?
+          WHERE id = ? AND claimed_by = ? AND status = 'claimed'`,
+        Date.now(), id, owner,
+      )
+      if (changed.changes) {
+        this.insertTimeline('ticket_change', owner, `#${id}`, `Released ticket #${id}`, { action: 'release' })
+      }
+    })
+  }
+
   private reaches(from: number, target: number): boolean {
     const found = this.get<{ found: number }>(
       `WITH RECURSIVE reach(id) AS (

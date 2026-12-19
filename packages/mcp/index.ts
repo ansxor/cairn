@@ -381,7 +381,7 @@ export function createMcpServer(ctx: McpContext): McpServer {
               }),
             })
             const text = await response.text()
-            let parsed: unknown = null
+            let parsed: unknown
             try {
               parsed = text ? JSON.parse(text) : null
             } catch {

@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { Effect } from "effect";
@@ -191,17 +191,7 @@ export function cleanGitCheckout(
   return Effect.gen(function* () {
     const repoRoot = yield* resolveGitRoot(resolveRoot(root));
     if (existsSync(ws.path)) {
-      const remove = yield* gitRun(
-        repoRoot,
-        ["worktree", "remove", "--force", ws.path],
-        { allowFailure: true },
-      );
-      if (remove.code !== 0 && existsSync(ws.path)) {
-        yield* Effect.tryPromise({
-          try: () => rm(ws.path, { recursive: true, force: true }),
-          catch: (cause) => fsFailure("rm", ws.path, cause),
-        });
-      }
+      yield* gitRun(repoRoot, ["worktree", "remove", "--force", ws.path]);
     }
     yield* gitRun(repoRoot, ["worktree", "prune"], { allowFailure: true });
     yield* gitRun(repoRoot, ["branch", "-D", ws.branch], {
@@ -269,22 +259,6 @@ export function diffGit(ws: Workstream): Effect.Effect<Diff, VcsCommandError> {
   });
 }
 
-function cleanFailure(
-  rootHead: string,
-  repoRoot: string,
-): Effect.Effect<void, VcsCommandError> {
-  return Effect.gen(function* () {
-    const abort = yield* gitRun(repoRoot, ["cherry-pick", "--abort"], {
-      allowFailure: true,
-    });
-    if (abort.code !== 0) {
-      yield* gitRun(repoRoot, ["reset", "--hard", rootHead], {
-        allowFailure: true,
-      });
-    }
-  });
-}
-
 export function mergeGit(
   root: string,
   ws: Workstream,
@@ -318,14 +292,7 @@ export function mergeGit(
         { allowFailure: true, identity: true },
       );
       if (res.code === 0) return okResult(combinedOutput(res));
-      const abort = yield* gitRun(repoRoot, ["merge", "--abort"], {
-        allowFailure: true,
-      });
-      if (abort.code !== 0) {
-        yield* gitRun(repoRoot, ["reset", "--hard", rootHead], {
-          allowFailure: true,
-        });
-      }
+      yield* gitRun(repoRoot, ["merge", "--abort"], { allowFailure: true });
       return failResult(combinedOutput(res));
     }
 
@@ -349,11 +316,10 @@ export function mergeGit(
         },
       );
       if (res.code === 0) return okResult(combinedOutput(res));
-      yield* cleanFailure(rootHead, repoRoot);
+      yield* gitRun(repoRoot, ["cherry-pick", "--abort"], { allowFailure: true });
       return failResult(combinedOutput(res));
     }
 
-    const wsHeadBefore = yield* revParse(ws.path, "HEAD");
     const rebase = yield* gitRun(
       ws.path,
       ["rebase", "--no-gpg-sign", rootHead],
@@ -363,14 +329,7 @@ export function mergeGit(
       },
     );
     if (rebase.code !== 0) {
-      const abort = yield* gitRun(ws.path, ["rebase", "--abort"], {
-        allowFailure: true,
-      });
-      if (abort.code !== 0 && wsHeadBefore) {
-        yield* gitRun(ws.path, ["reset", "--hard", wsHeadBefore], {
-          allowFailure: true,
-        });
-      }
+      yield* gitRun(ws.path, ["rebase", "--abort"], { allowFailure: true });
       return failResult(combinedOutput(rebase));
     }
     const ff = yield* gitRun(repoRoot, ["merge", "--ff-only", ws.branch], {
