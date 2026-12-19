@@ -190,13 +190,10 @@
   }
 </script>
 
-<div class="agent-tile {focused ? 'is-focused' : ''}" data-agent={tile.target_ref}>
+<div class="agent-tile {focused ? 'is-focused' : ''}" data-agent={tile.target_ref} data-status={status}>
   <header class="tile-head">
     <div class="head-main">
       <div class="title-row">
-        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M8 1.5 9.7 5l3.8.5-2.8 2.7.7 3.8L8 10.2 4.6 12l.7-3.8L2.5 5.5 6.3 5 8 1.5Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
-        </svg>
         <span class="agent-name" title={tile.target_ref}>{agentLabel}</span>
         <span class="status-badge status-{status}" aria-live="polite" title={statusDetail || STATUS_LABEL[status]}>
           <span class="status-dot" aria-hidden="true"></span>
@@ -221,7 +218,7 @@
     <div class="head-meta">
       {#if cost > 0 || tokens > 0}
         <span class="pill" title={`Cost ${formatCost(cost)} · ${tokens} tokens`}>
-          {formatCost(cost)} · {formatTokens(tokens)} tok
+          {formatCost(cost)}<span class="pill-sep" aria-hidden="true">·</span>{formatTokens(tokens)}
         </span>
       {/if}
       {#if status !== 'idle' && status !== 'exited' && tile.target_ref}
@@ -254,21 +251,20 @@
 
     {#each items as item (item.key)}
       {#if item.kind === 'user'}
-        <article class="msg user-msg">
-          <div class="msg-role">You</div>
+        <article class="msg user-msg" aria-label="You">
           <div class="msg-body"><LinkText text={item.text} /></div>
         </article>
       {:else if item.kind === 'assistant'}
-        <article class="msg assistant-msg">
-          <div class="msg-role">Assistant</div>
+        <article class="msg assistant-msg" aria-label="Assistant">
           <div class="msg-body"><LinkText text={item.text} /></div>
         </article>
       {:else if item.kind === 'tool'}
         <details class="tool-call" open={!item.done}>
           <summary>
-            <span class="tool-caret" aria-hidden="true">▸</span>
+            <span class="tool-state {item.done ? 'done' : ''}" title={item.done ? 'Done' : 'Running'} aria-label={item.done ? 'done' : 'running'}></span>
             <span class="tool-name">{item.name || 'tool'}</span>
-            <span class="tool-state {item.done ? 'done' : ''}">{item.done ? 'done' : 'running'}</span>
+            {#if item.diff}<span class="tool-tag">diff</span>{/if}
+            <span class="tool-caret" aria-hidden="true">›</span>
           </summary>
           <div class="tool-body">
             {#if item.input !== undefined && item.input !== ''}
@@ -330,17 +326,22 @@
     <textarea
       bind:value={composer}
       onkeydown={onComposerKeydown}
-      rows="2"
-      placeholder={tile.target_ref ? `Prompt ${agentLabel}… (Enter to send, Shift+Enter for newline)` : 'No workstream attached'}
-      aria-label="Agent prompt"
+      rows="1"
+      placeholder={tile.target_ref ? `Message ${agentLabel}` : 'No workstream attached'}
+      aria-label="Agent prompt (Enter to send, Shift+Enter for newline)"
       disabled={!tile.target_ref}
     ></textarea>
-    <button type="submit" class="btn primary send-btn" disabled={!composer.trim() || !tile.target_ref}>Send</button>
+    <button type="submit" class="send-btn" aria-label="Send" title="Send (Enter)" disabled={!composer.trim() || !tile.target_ref}>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+    </button>
   </form>
 </div>
 
 <style>
   .agent-tile {
+    --col: 100%;
+    --status: var(--faint);
+    position: relative;
     height: 100%;
     width: 100%;
     min-width: 0;
@@ -352,14 +353,60 @@
     color: var(--text);
   }
 
+  .agent-tile.is-focused {
+    --col: 780px;
+    background: var(--bg);
+  }
+
+  .agent-tile[data-status='working'] {
+    --status: var(--accent);
+  }
+
+  .agent-tile[data-status='waiting-approval'] {
+    --status: var(--warn);
+  }
+
+  .agent-tile[data-status='blocked'] {
+    --status: var(--danger);
+  }
+
+  /* status hairline: legible state even when the canvas is zoomed far out */
+  .agent-tile::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    height: 2px;
+    background: var(--status);
+    opacity: 0;
+    transition: opacity var(--dur-slow) var(--ease-out);
+    z-index: 2;
+  }
+
+  .agent-tile:not([data-status='idle']):not([data-status='exited'])::before {
+    opacity: 1;
+  }
+
+  .agent-tile[data-status='working']::before {
+    background: linear-gradient(90deg, transparent, var(--accent) 30%, var(--accent) 70%, transparent);
+    background-size: 50% 100%;
+    background-repeat: no-repeat;
+    animation: scan 1.8s var(--ease-in-out) infinite;
+  }
+
+  .tile-head,
+  .status-detail,
+  .stream,
+  .composer {
+    padding-inline: max(12px, calc((100% - var(--col)) / 2));
+  }
+
   .tile-head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--border);
-    background: var(--surface-2);
+    gap: 10px;
+    padding-block: 9px;
+    border-bottom: 1px solid var(--border-faint);
     flex: none;
   }
 
@@ -368,51 +415,44 @@
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
   }
 
   .title-row {
     display: flex;
     align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
   }
 
   .icon {
     width: 14px;
     height: 14px;
-    color: var(--accent);
     flex: none;
   }
 
   .icon.sm {
-    width: 13px;
-    height: 13px;
+    width: 12px;
+    height: 12px;
   }
 
   .agent-name {
-    font-weight: 650;
-    font-size: 13px;
+    font-weight: 600;
+    font-size: var(--fs-md);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 100%;
+    min-width: 0;
   }
 
   .status-badge {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-size: 10.5px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.035em;
-    padding: 1px 7px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
+    gap: 6px;
+    font-size: var(--fs-xs);
     color: var(--muted);
-    background: var(--bg);
     white-space: nowrap;
+    flex: none;
   }
 
   .status-dot {
@@ -425,39 +465,29 @@
 
   .status-working {
     color: var(--accent);
-    border-color: rgba(120, 224, 192, 0.35);
   }
 
-  .status-working .status-dot {
+  .status-working .status-dot,
+  .status-waiting-approval .status-dot {
     animation: pulse 1.1s ease-in-out infinite;
   }
 
   .status-blocked {
     color: var(--danger);
-    border-color: rgba(255, 138, 138, 0.4);
   }
 
   .status-waiting-approval {
     color: var(--warn);
-    border-color: rgba(255, 212, 121, 0.45);
   }
 
-  .status-waiting-approval .status-dot {
-    animation: pulse 1.1s ease-in-out infinite;
+  .status-idle .status-dot,
+  .status-exited .status-dot {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px currentColor;
   }
 
   .status-exited {
-    color: var(--muted);
-  }
-
-  @keyframes pulse {
-    0%,
-    100% {
-      opacity: 1;
-    }
-    50% {
-      opacity: 0.35;
-    }
+    color: var(--faint);
   }
 
   .meta-row {
@@ -465,11 +495,11 @@
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
 
   .mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: var(--mono);
   }
 
   .muted {
@@ -481,102 +511,125 @@
     align-items: center;
     gap: 6px;
     flex: none;
-    flex-wrap: wrap;
-    justify-content: flex-end;
   }
 
   .pill {
-    font-size: 11px;
-    color: var(--muted);
-    padding: 2px 7px;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    background: var(--bg);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: var(--r-pill);
+    background: var(--surface-2);
+    font-family: var(--mono);
+    font-size: var(--fs-2xs);
+    color: var(--text-2);
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
 
+  .pill-sep {
+    color: var(--faint);
+  }
+
   .status-detail {
-    padding: 4px 10px;
-    font-size: 11.5px;
+    padding-block: 5px;
+    font-size: var(--fs-xs);
     color: var(--muted);
-    border-bottom: 1px solid var(--border);
-    background: rgba(24, 24, 32, 0.85);
+    border-bottom: 1px solid var(--border-faint);
     flex: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .btn {
     font: inherit;
-    font-size: 12px;
-    padding: 4px 10px;
-    border-radius: 5px;
-    border: 1px solid var(--border);
-    background: var(--surface-3);
+    font-size: var(--fs-sm);
+    height: 26px;
+    padding: 0 10px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
     color: var(--text);
     cursor: pointer;
-    line-height: 1.35;
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out);
   }
 
   .btn:hover:not(:disabled) {
-    border-color: #4a4a64;
-    background: #2a2a3a;
+    border-color: var(--faint);
+    background: var(--surface-3);
   }
 
   .btn:focus-visible,
-  .ref-chip:focus-visible,
-  textarea:focus-visible {
-    outline: 2px solid var(--accent);
+  .ref-chip:focus-visible {
+    outline: 1.5px solid var(--accent);
     outline-offset: 1px;
   }
 
   .btn:disabled {
-    opacity: 0.45;
+    opacity: 0.4;
     cursor: not-allowed;
   }
 
   .btn.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #06251e;
-    font-weight: 650;
+    background: var(--text);
+    border-color: var(--text);
+    color: var(--bg);
+    font-weight: 600;
   }
 
   .btn.primary:hover:not(:disabled) {
-    background: #8debd0;
-    border-color: #8debd0;
+    background: var(--text-bright);
+    border-color: var(--text-bright);
   }
 
   .btn.danger {
     color: var(--danger);
-    border-color: rgba(255, 138, 138, 0.4);
-    background: rgba(255, 138, 138, 0.08);
+    border-color: transparent;
+    background: transparent;
   }
 
   .btn.danger:hover:not(:disabled) {
-    border-color: var(--danger);
-    background: rgba(255, 138, 138, 0.16);
+    border-color: transparent;
+    background: var(--danger-soft);
   }
 
   .btn.subtle {
+    height: 22px;
+    padding: 0 8px;
+    border-color: var(--border);
     background: transparent;
+    color: var(--muted);
+    font-size: var(--fs-xs);
+  }
+
+  .btn.subtle:hover:not(:disabled) {
+    color: var(--danger);
+    border-color: color-mix(in oklab, var(--danger) 40%, transparent);
+    background: var(--danger-soft);
   }
 
   .ref-chip {
     display: inline-flex;
     align-items: center;
     padding: 0 5px;
-    border: 1px solid #3b3b4f;
-    border-radius: 4px;
-    background: #20202c;
-    color: var(--accent);
+    border: 1px solid var(--border);
+    border-radius: var(--r-xs);
+    background: var(--surface-sunken);
+    color: var(--text-2);
     font: inherit;
-    font-size: 11px;
+    font-family: var(--mono);
+    font-size: var(--fs-2xs);
+    line-height: 1.6;
     cursor: pointer;
   }
 
   .ref-chip:hover {
-    border-color: var(--accent);
-    background: #263a3a;
+    border-color: var(--border-strong);
+    background: var(--hover);
   }
 
   .stream {
@@ -584,12 +637,11 @@
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 10px;
+    padding-block: 12px;
     display: flex;
     flex-direction: column;
-    gap: 9px;
-    scrollbar-width: thin;
-    scrollbar-color: #3a3a50 transparent;
+    gap: 10px;
+    overscroll-behavior: contain;
   }
 
   .stream.is-empty {
@@ -601,9 +653,10 @@
     flex-direction: column;
     align-items: center;
     gap: 6px;
-    color: var(--muted);
+    color: var(--faint);
     padding: 18px 12px;
     text-align: center;
+    font-size: var(--fs-sm);
   }
 
   .empty-state p {
@@ -611,54 +664,38 @@
   }
 
   .empty-icon {
-    width: 28px;
-    height: 28px;
-    opacity: 0.7;
+    width: 22px;
+    height: 22px;
+    opacity: 0.8;
   }
 
   .msg {
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    padding: 7px 9px;
-    background: var(--bg);
     min-width: 0;
   }
 
   .user-msg {
-    background: #1c2430;
-    border-color: #32465e;
+    align-self: flex-end;
+    max-width: 88%;
+    padding: 6px 10px;
+    border-radius: var(--r-lg) var(--r-lg) var(--r-xs) var(--r-lg);
+    background: var(--surface-3);
+    color: var(--text);
   }
 
   .assistant-msg {
-    background: #191922;
-  }
-
-  .msg-role {
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.045em;
-    color: var(--muted);
-    margin-bottom: 3px;
-  }
-
-  .user-msg .msg-role {
-    color: var(--info);
-  }
-
-  .assistant-msg .msg-role {
-    color: var(--accent);
+    color: var(--text);
   }
 
   .msg-body {
-    font-size: 12.5px;
+    font-size: var(--fs-md);
+    line-height: 1.55;
     overflow-wrap: anywhere;
   }
 
   .tool-call {
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    background: #14141d;
+    border-radius: var(--r-md);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-faint);
     overflow: hidden;
     min-width: 0;
   }
@@ -666,8 +703,9 @@
   .tool-call summary {
     display: flex;
     align-items: center;
-    gap: 7px;
-    padding: 6px 9px;
+    gap: 8px;
+    height: 28px;
+    padding: 0 8px 0 10px;
     cursor: pointer;
     list-style: none;
     user-select: none;
@@ -678,53 +716,58 @@
   }
 
   .tool-call summary:hover {
-    background: #1a1a26;
+    background: var(--hover);
   }
 
   .tool-call summary:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
+    outline: 1.5px solid var(--accent);
+    outline-offset: -1.5px;
   }
 
-  .tool-caret {
-    display: inline-block;
-    transition: transform 0.12s ease;
-    color: var(--muted);
-    font-size: 11px;
+  .tool-state {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--warn);
+    animation: pulse 1.1s ease-in-out infinite;
   }
 
-  .tool-call[open] .tool-caret {
-    transform: rotate(90deg);
+  .tool-state.done {
+    background: var(--faint);
+    animation: none;
   }
 
   .tool-name {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 11.5px;
-    color: var(--text);
+    font-family: var(--mono);
+    font-size: var(--fs-xs);
+    color: var(--text-2);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     flex: 1;
   }
 
-  .tool-state {
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--warn);
-    border: 1px solid rgba(255, 212, 121, 0.35);
-    border-radius: 999px;
-    padding: 0 6px;
+  .tool-tag {
+    font-family: var(--mono);
+    font-size: var(--fs-2xs);
+    color: var(--muted);
   }
 
-  .tool-state.done {
-    color: var(--muted);
-    border-color: var(--border);
+  .tool-caret {
+    color: var(--faint);
+    font-size: 14px;
+    line-height: 1;
+    transition: transform var(--dur) var(--ease-out);
+  }
+
+  .tool-call[open] .tool-caret {
+    transform: rotate(90deg);
   }
 
   .tool-body {
-    border-top: 1px solid var(--border);
-    padding: 8px 9px;
+    border-top: 1px solid var(--border-faint);
+    padding: 8px 10px 10px;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -736,32 +779,30 @@
   }
 
   .section-label {
-    font-size: 10px;
-    font-weight: 700;
+    font-size: var(--fs-2xs);
+    font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--muted);
-    margin-bottom: 3px;
+    letter-spacing: 0.08em;
+    color: var(--faint);
+    margin-bottom: 4px;
   }
 
   pre {
     margin: 0;
-    padding: 7px 8px;
-    border-radius: 5px;
-    background: #0d0d14;
-    border: 1px solid #26263a;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 11.5px;
-    line-height: 1.45;
+    padding: 7px 9px;
+    border-radius: var(--r-sm);
+    background: var(--bg);
+    font-family: var(--mono);
+    font-size: var(--fs-xs);
+    line-height: 1.5;
     white-space: pre;
     overflow: auto;
     max-height: 260px;
-    color: #d8d8e4;
+    color: var(--text-2);
     tab-size: 2;
   }
 
   .inline-diff {
-    white-space: pre;
     max-height: 320px;
   }
 
@@ -770,13 +811,13 @@
   }
 
   .diff-add {
-    color: #96f0d2;
-    background: rgba(120, 224, 192, 0.1);
+    color: var(--ok);
+    background: var(--ok-soft);
   }
 
   .diff-del {
-    color: #ffadad;
-    background: rgba(255, 138, 138, 0.1);
+    color: var(--danger);
+    background: var(--danger-soft);
   }
 
   .diff-hunk {
@@ -784,23 +825,24 @@
   }
 
   .diff-meta {
-    color: var(--muted);
+    color: var(--faint);
   }
 
   .approval-card {
-    border: 1px solid rgba(255, 212, 121, 0.55);
-    border-radius: 7px;
-    background: #241f16;
-    padding: 8px 10px;
+    border: 1px solid color-mix(in oklab, var(--warn) 45%, transparent);
+    border-radius: var(--r-md);
+    background: var(--warn-soft);
+    padding: 9px 10px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
 
   .approval-card.decided {
-    opacity: 0.75;
-    border-color: var(--border);
-    background: var(--bg);
+    border-color: var(--border-faint);
+    background: transparent;
+    padding-block: 6px;
+    color: var(--muted);
   }
 
   .approval-head {
@@ -813,63 +855,68 @@
   .approval-title {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    gap: 6px;
+    font-size: var(--fs-xs);
+    font-weight: 600;
     color: var(--warn);
   }
 
+  .decided .approval-title {
+    color: var(--muted);
+  }
+
   .approval-decision {
-    font-size: 11px;
-    font-weight: 650;
+    font-size: var(--fs-xs);
     color: var(--danger);
   }
 
   .approval-decision.approved {
-    color: var(--accent);
+    color: var(--ok);
   }
 
   .approval-text {
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     overflow-wrap: anywhere;
   }
 
   .approval-actions {
     display: flex;
-    gap: 7px;
+    gap: 6px;
     justify-content: flex-end;
   }
 
   .composer {
     flex: none;
+    position: relative;
     display: flex;
-    gap: 7px;
-    align-items: flex-end;
-    padding: 8px 10px;
-    border-top: 1px solid var(--border);
-    background: var(--surface-2);
+    padding-block: 10px 12px;
   }
 
   .composer textarea {
     flex: 1;
     min-width: 0;
     resize: none;
-    min-height: 44px;
-    max-height: 140px;
-    padding: 6px 8px;
-    border-radius: 6px;
+    field-sizing: content;
+    min-height: 36px;
+    max-height: 160px;
+    padding: 8px 40px 8px 11px;
+    border-radius: var(--r-lg);
     border: 1px solid var(--border);
-    background: var(--bg);
+    background: var(--surface-sunken);
     color: var(--text);
     font: inherit;
-    font-size: 12.5px;
-    line-height: 1.4;
+    font-size: var(--fs-md);
+    line-height: 1.45;
+    outline: none;
+    transition: border-color var(--dur) var(--ease-out);
+  }
+
+  .composer textarea:focus-visible {
+    border-color: var(--accent-line);
   }
 
   .composer textarea::placeholder {
-    color: #6f6f84;
+    color: var(--faint);
   }
 
   .composer textarea:disabled {
@@ -877,7 +924,50 @@
   }
 
   .send-btn {
-    flex: none;
-    height: 30px;
+    position: absolute;
+    right: calc(max(12px, calc((100% - var(--col)) / 2)) + 5px);
+    bottom: 17px;
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: var(--text);
+    color: var(--bg);
+    transition:
+      opacity var(--dur-fast) var(--ease-out),
+      background var(--dur-fast) var(--ease-out);
+  }
+
+  .send-btn svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .send-btn:disabled {
+    background: var(--surface-3);
+    color: var(--faint);
+  }
+
+  .send-btn:focus-visible {
+    outline: 1.5px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  @keyframes pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  @keyframes scan {
+    from {
+      background-position: -100% 0;
+    }
+    to {
+      background-position: 200% 0;
+    }
   }
 </style>

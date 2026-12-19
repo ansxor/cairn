@@ -226,7 +226,7 @@
   .icon {
     width: 14px;
     height: 14px;
-    color: var(--accent);
+    color: var(--text-2);
     flex: none;
   }
 
@@ -260,15 +260,15 @@
   }
 
   .btn:hover:not(:disabled) {
-    border-color: #4a4a64;
-    background: #2a2a3a;
+    border-color: var(--border-strong);
+    background: var(--surface-3);
   }
 
   .btn:focus-visible,
   input:focus-visible,
   select:focus-visible,
   .payload summary:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 1.5px solid var(--accent);
     outline-offset: 1px;
   }
 
@@ -284,8 +284,8 @@
   .btn.subtler {
     background: transparent;
     padding: 2px 8px;
-    border-color: rgba(255, 138, 138, 0.35);
-    color: #ffd0d0;
+    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
+    color: var(--danger);
   }
 
   .filters {
@@ -295,7 +295,7 @@
     gap: 7px;
     padding: 6px 10px;
     border-bottom: 1px solid var(--border);
-    background: rgba(16, 16, 24, 0.35);
+    background: var(--surface-sunken);
   }
 
   .filter-field {
@@ -321,7 +321,7 @@
   }
 
   .filters input::placeholder {
-    color: #6f6f84;
+    color: var(--faint);
   }
 
   .banner {
@@ -336,9 +336,9 @@
   }
 
   .banner.error {
-    color: #ffc4c4;
-    background: #2a1a1e;
-    border-color: rgba(255, 138, 138, 0.35);
+    color: var(--danger);
+    background: var(--danger-soft);
+    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
   }
 
   .events-scroll {
@@ -350,7 +350,7 @@
     flex-direction: column;
     gap: 10px;
     scrollbar-width: thin;
-    scrollbar-color: #3a3a50 transparent;
+    scrollbar-color: var(--border-strong) transparent;
   }
 
   .state-center {
@@ -447,7 +447,7 @@
   }
 
   .event.kind-commit .dot {
-    background: var(--accent);
+    background: var(--text-2);
   }
 
   .event.kind-page_edit .dot {
@@ -459,15 +459,15 @@
   }
 
   .event.kind-workstream .dot {
-    background: #ffc27a;
+    background: var(--warn);
   }
 
   .event.kind-artifact .dot {
-    background: #ff9fd0;
+    background: var(--text-2);
   }
 
   .event.kind-check .dot {
-    background: #96f0d2;
+    background: var(--ok);
   }
 
   .event-card {
@@ -483,7 +483,7 @@
   }
 
   .event-card:hover {
-    border-color: #3e3e54;
+    border-color: var(--border-strong);
   }
 
   .event-top {
@@ -508,37 +508,37 @@
   }
 
   .event.kind-commit .kind-badge {
-    color: var(--accent);
-    border-color: rgba(120, 224, 192, 0.35);
+    color: var(--text-2);
+    border-color: color-mix(in oklab, var(--text-2) 35%, transparent);
   }
 
   .event.kind-page_edit .kind-badge {
     color: var(--info);
-    border-color: rgba(156, 200, 255, 0.35);
+    border-color: color-mix(in oklab, var(--info) 35%, transparent);
   }
 
   .event.kind-ticket_change .kind-badge {
     color: var(--warn);
-    border-color: rgba(255, 212, 121, 0.35);
+    border-color: color-mix(in oklab, var(--warn) 35%, transparent);
   }
 
   .event.kind-workstream .kind-badge {
-    color: #ffc27a;
-    border-color: rgba(255, 194, 122, 0.35);
+    color: var(--warn);
+    border-color: color-mix(in oklab, var(--warn) 35%, transparent);
   }
 
   .event.kind-artifact .kind-badge {
-    color: #ff9fd0;
-    border-color: rgba(255, 159, 208, 0.35);
+    color: var(--text-2);
+    border-color: color-mix(in oklab, var(--text-2) 35%, transparent);
   }
 
   .event.kind-check .kind-badge {
-    color: #96f0d2;
-    border-color: rgba(120, 224, 192, 0.35);
+    color: var(--ok);
+    border-color: color-mix(in oklab, var(--text-2) 35%, transparent);
   }
 
   .actor {
-    color: #c8c8dc;
+    color: var(--text-2);
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -588,8 +588,8 @@
     margin: 5px 0 0;
     padding: 6px 7px;
     border-radius: 5px;
-    background: #0d0d14;
-    border: 1px solid #26263a;
+    background: var(--surface-sunken);
+    border: 1px solid var(--border);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 11px;
     line-height: 1.45;
@@ -597,7 +597,7 @@
     overflow-wrap: anywhere;
     max-height: 220px;
     overflow: auto;
-    color: #d8d8e4;
+    color: var(--text-2);
   }
 
   .sr-only {
@@ -610,5 +610,13 @@
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
     border: 0;
+  }
+
+  .timeline-tile.is-focused {
+    background: var(--bg);
+  }
+
+  .timeline-tile.is-focused .events-scroll {
+    padding-inline: max(12px, calc((100% - 820px) / 2));
   }
 </style>

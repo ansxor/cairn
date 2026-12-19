@@ -1,6 +1,7 @@
 <script lang="ts">
   import DOMPurify from 'dompurify'
   import type { Page, PageKind, PageView, Tile } from '../../../../packages/shared'
+  import { MERMAID_THEME_VARIABLES } from '../design/palette'
   import { state as projectState, api, openRef, refresh } from '../store'
   import { errorText } from './util'
 
@@ -50,23 +51,7 @@
           startOnLoad: false,
           theme: 'dark',
           securityLevel: 'strict',
-          themeVariables: {
-            darkMode: true,
-            background: '#181820',
-            primaryColor: '#223038',
-            primaryTextColor: '#e8e8f0',
-            primaryBorderColor: '#78e0c0',
-            lineColor: '#78e0c0',
-            secondaryColor: '#1e1e28',
-            tertiaryColor: '#101018',
-            textColor: '#e8e8f0',
-            mainBkg: '#1e1e28',
-            nodeBorder: '#78e0c0',
-            clusterBkg: '#181820',
-            clusterBorder: '#303040',
-            edgeLabelBackground: '#101018',
-            fontFamily: 'system-ui, -apple-system, sans-serif',
-          },
+          themeVariables: { ...MERMAID_THEME_VARIABLES },
         })
         return api
       })()
@@ -441,7 +426,7 @@
   .icon {
     width: 14px;
     height: 14px;
-    color: var(--accent);
+    color: var(--text-2);
     flex: none;
   }
 
@@ -498,8 +483,8 @@
   }
 
   .btn:hover:not(:disabled) {
-    border-color: #4a4a64;
-    background: #2a2a3a;
+    border-color: var(--border-strong);
+    background: var(--surface-3);
   }
 
   .btn:focus-visible,
@@ -507,7 +492,7 @@
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 1.5px solid var(--accent);
     outline-offset: 1px;
   }
 
@@ -517,22 +502,22 @@
   }
 
   .btn.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #06251e;
+    background: var(--text);
+    border-color: var(--text);
+    color: var(--bg);
     font-weight: 650;
   }
 
   .btn.primary:hover:not(:disabled) {
-    background: #8debd0;
-    border-color: #8debd0;
+    background: var(--text-bright);
+    border-color: var(--text-bright);
   }
 
   .btn.subtler {
     padding: 2px 8px;
     background: transparent;
-    border-color: rgba(255, 138, 138, 0.35);
-    color: #ffd0d0;
+    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
+    color: var(--danger);
   }
 
   .edit-form {
@@ -544,7 +529,7 @@
     flex-direction: column;
     gap: 9px;
     scrollbar-width: thin;
-    scrollbar-color: #3a3a50 transparent;
+    scrollbar-color: var(--border-strong) transparent;
   }
 
   .field {
@@ -601,7 +586,7 @@
     display: flex;
     flex-direction: column;
     scrollbar-width: thin;
-    scrollbar-color: #3a3a50 transparent;
+    scrollbar-color: var(--border-strong) transparent;
   }
 
   .banner {
@@ -615,9 +600,9 @@
   }
 
   .banner.error {
-    color: #ffc4c4;
-    background: #2a1a1e;
-    border-color: rgba(255, 138, 138, 0.35);
+    color: var(--danger);
+    background: var(--danger-soft);
+    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
   }
 
   .state-center {
@@ -633,7 +618,7 @@
   }
 
   .state-center.error {
-    color: #ffc4c4;
+    color: var(--danger);
   }
 
   .state-center p {
@@ -652,7 +637,7 @@
     padding: 8px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 11.5px;
-    color: #d8d8e4;
+    color: var(--text-2);
   }
 
   .sandbox-wrap {
@@ -669,7 +654,7 @@
     min-height: 300px;
     border: 1px solid var(--border);
     border-radius: 6px;
-    background: #ffffff;
+    background: var(--text);
   }
 
   .page-body {
@@ -685,7 +670,7 @@
   .prose :global(h4) {
     line-height: 1.25;
     margin: 1em 0 0.45em;
-    color: #f4f4fa;
+    color: var(--text);
     font-weight: 680;
   }
 
@@ -718,14 +703,14 @@
   }
 
   .prose :global(a) {
-    color: var(--accent);
+    color: var(--text-2);
     text-decoration: underline;
-    text-decoration-color: rgba(120, 224, 192, 0.45);
+    text-decoration-color: color-mix(in oklab, var(--text-2) 45%, transparent);
     text-underline-offset: 2px;
   }
 
   .prose :global(a:hover) {
-    text-decoration-color: var(--accent);
+    text-decoration-color: var(--text-2);
   }
 
   .prose :global([data-ref]),
@@ -734,10 +719,10 @@
     align-items: center;
     margin: 0 1px;
     padding: 0 5px;
-    border: 1px solid #3b3b4f;
+    border: 1px solid var(--border);
     border-radius: 4px;
-    background: #20202c;
-    color: var(--accent);
+    background: var(--surface-2);
+    color: var(--text-2);
     font-size: 0.92em;
     line-height: 1.45;
     text-decoration: none;
@@ -747,28 +732,28 @@
 
   .prose :global([data-ref]:hover),
   .prose :global(.crosslink-chip:hover) {
-    border-color: var(--accent);
-    background: #263a3a;
+    border-color: var(--border-strong);
+    background: var(--hover);
   }
 
   .prose :global([data-ref]:focus-visible),
   .prose :global(.crosslink-chip:focus-visible) {
-    outline: 2px solid var(--accent);
+    outline: 1.5px solid var(--accent);
     outline-offset: 1px;
   }
 
   .prose :global(code) {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 0.9em;
-    background: #22222f;
-    border: 1px solid #2e2e40;
+    background: var(--surface-3);
+    border: 1px solid var(--border);
     border-radius: 4px;
     padding: 1px 4px;
   }
 
   .prose :global(pre) {
-    background: #0d0d14;
-    border: 1px solid #26263a;
+    background: var(--surface-sunken);
+    border: 1px solid var(--border);
     border-radius: 6px;
     padding: 9px 10px;
     overflow: auto;
@@ -786,10 +771,10 @@
   }
 
   .prose :global(blockquote) {
-    border-left: 3px solid var(--accent);
+    border-left: 3px solid var(--text-2);
     padding: 4px 10px;
-    color: #c4c4d4;
-    background: rgba(120, 224, 192, 0.06);
+    color: var(--text-2);
+    background: color-mix(in oklab, var(--text-2) 6%, transparent);
     border-radius: 0 5px 5px 0;
     margin-left: 0;
   }
@@ -836,7 +821,7 @@
   }
 
   .prose :global(pre.mermaid-rendered) {
-    background: #15151e;
+    background: var(--surface-sunken);
     border: 1px solid var(--border);
     max-height: none;
     display: flex;
@@ -850,9 +835,9 @@
   }
 
   .prose :global(pre.mermaid-error) {
-    background: #2a1a1e;
-    border-color: rgba(255, 138, 138, 0.4);
-    color: #ffc4c4;
+    background: var(--danger-soft);
+    border-color: color-mix(in oklab, var(--danger) 40%, transparent);
+    color: var(--danger);
     white-space: pre-wrap;
   }
 
@@ -861,7 +846,7 @@
   .prose :global(.hljs-literal),
   .prose :global(.hljs-section),
   .prose :global(.hljs-link) {
-    color: #ff9fd0;
+    color: var(--text-2);
   }
 
   .prose :global(.hljs-string),
@@ -875,14 +860,14 @@
   .prose :global(.hljs-variable),
   .prose :global(.hljs-template-tag),
   .prose :global(.hljs-template-variable) {
-    color: #96f0d2;
+    color: var(--ok);
   }
 
   .prose :global(.hljs-comment),
   .prose :global(.hljs-quote),
   .prose :global(.hljs-deletion),
   .prose :global(.hljs-meta) {
-    color: #8f8fa6;
+    color: var(--muted);
   }
 
   .prose :global(.hljs-number),
@@ -890,18 +875,18 @@
   .prose :global(.hljs-built_in),
   .prose :global(.hljs-builtin-name),
   .prose :global(.hljs-params) {
-    color: #f0dc8a;
+    color: var(--warn);
   }
 
   .prose :global(.hljs-function .hljs-title) {
-    color: #9cc8ff;
+    color: var(--info);
   }
 
   .backlinks {
     flex: none;
     border-top: 1px solid var(--border);
     padding: 8px 14px 12px;
-    background: rgba(16, 16, 24, 0.5);
+    background: var(--surface-sunken);
   }
 
   .section-label {
@@ -923,17 +908,29 @@
     display: inline-flex;
     align-items: center;
     padding: 2px 7px;
-    border: 1px solid #3b3b4f;
+    border: 1px solid var(--border);
     border-radius: 4px;
-    background: #20202c;
-    color: var(--accent);
+    background: var(--surface-2);
+    color: var(--text-2);
     font: inherit;
     font-size: 11.5px;
     cursor: pointer;
   }
 
   .ref-chip:hover {
-    border-color: var(--accent);
-    background: #263a3a;
+    border-color: var(--border-strong);
+    background: var(--hover);
+  }
+
+  .page-tile.is-focused {
+    background: var(--bg);
+  }
+
+  .page-tile.is-focused .page-body {
+    max-width: 72ch;
+    margin-inline: auto;
+    padding-block: 24px 64px;
+    font-size: 15px;
+    line-height: 1.7;
   }
 </style>

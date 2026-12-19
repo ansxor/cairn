@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { get } from 'svelte/store'
   import type { ProjectState, SearchHit, Tile, Viewport } from '../../packages/shared'
   import CommandPalette from './lib/canvas/CommandPalette.svelte'
@@ -24,6 +24,8 @@
     type ResizeEdge,
   } from './lib/canvas/math'
   import { computeTileLinks, orderedTiles, tileRect } from './lib/canvas/model'
+  import type { PaletteCommand } from './lib/canvas/palette'
+  import { measureTile, playFocusIn, playFocusOut } from './lib/design/focusZoom'
   import { searchHitTarget } from './lib/canvas/refs'
   import {
     bringToFront,
@@ -92,6 +94,7 @@
   let panning = $state(false)
   let interacting = $state(false)
   let spaceDown = $state(false)
+  let altHeld = $state(false)
 
   let viewportReady = false
   let interaction: Interaction | null = null
@@ -125,9 +128,7 @@
   const dotX = $derived(((viewport.x % dotSize) + dotSize) % dotSize)
   const dotY = $derived(((viewport.y % dotSize) + dotSize) % dotSize)
   const canvasStyle = $derived(`--dot-size:${dotSize}px;--dot-x:${dotX}px;--dot-y:${dotY}px`)
-  const connLabel = $derived(
-    conn === 'online' ? 'Live' : conn === 'connecting' ? 'Syncing' : 'Reconnecting',
-  )
+  const connLabel = $derived(conn === 'connecting' ? 'Syncing' : 'Reconnecting')
   const connTitle = $derived(
     conn === 'online'
       ? 'Connected to the project hub'
@@ -198,7 +199,18 @@
     newTileOpen = false
     helpOpen = false
     selectedId = tile.id
-    if (focusedId !== tile.id) focusedId = tile.id
+    setFocus(tile.id)
+  }
+
+  /** Single entry point for focus-zoom changes so every path gets the zoom choreography. */
+  function setFocus(next: string | null): void {
+    const prev = focusedId
+    if (prev === next) return
+    const animated = next ?? prev
+    const from = animated ? measureTile(animated) : null
+    focusedId = next
+    if (!animated) return
+    void tick().then(() => (next ? playFocusIn(next, from) : playFocusOut(animated, from)))
   }
 
   function selectTile(tile: Tile): void {
@@ -215,11 +227,11 @@
     newTileOpen = false
     helpOpen = false
     selectedId = id
-    focusedId = id
+    setFocus(id)
   }
 
   function exitFocus(): void {
-    focusedId = null
+    setFocus(null)
   }
 
   function toggleMinimize(tile: Tile): void {
@@ -262,7 +274,7 @@
     selectedId = tile.id
     bringToFront(tile.id)
     revealTile(tile)
-    if (focusedId) focusedId = tile.id
+    if (focusedId) setFocus(tile.id)
   }
 
   function zoomBy(factor: number): void {
@@ -298,6 +310,53 @@
     newTileOpen = false
     helpOpen = true
   }
+
+  function revealFromPalette(id: string): void {
+    paletteOpen = false
+    const tile = getTile(id)
+    if (!tile) return
+    exitFocus()
+    selectTile(tile)
+    revealTile(tile)
+  }
+
+  function toggleFocusSelected(): void {
+    if (focusedId) exitFocus()
+    else if (selectedId) enterFocus(selectedId)
+  }
+
+  const commands = $derived.by((): PaletteCommand[] => {
+    const selected = selectedId ? (project?.canvas.tiles.find((t) => t.id === selectedId) ?? null) : null
+    const list: PaletteCommand[] = [
+      { id: 'new-tile', label: 'New tile…', icon: 'plus', keys: ['N'], run: openNewTile },
+      { id: 'fit', label: 'Fit all tiles in view', icon: 'fit', keys: ['F'], run: fitAll },
+      { id: 'zoom-reset', label: 'Reset zoom to 100%', icon: 'search', keys: ['0'], run: resetZoom },
+      { id: 'zoom-in', label: 'Zoom in', icon: 'plus', keys: ['+'], run: () => zoomBy(1.2) },
+      { id: 'zoom-out', label: 'Zoom out', icon: 'minus', keys: ['−'], run: () => zoomBy(1 / 1.2) },
+      { id: 'help', label: 'Keyboard shortcuts', icon: 'keyboard', keys: ['?'], run: openHelp },
+    ]
+    if (focusedId) {
+      list.unshift({ id: 'focus', label: 'Return to canvas overview', icon: 'exit', keys: ['Esc'], run: exitFocus })
+    } else if (selected) {
+      list.unshift(
+        { id: 'focus', label: 'Focus-zoom selected tile', icon: 'focus', keys: ['Enter'], run: toggleFocusSelected },
+        {
+          id: 'minimize',
+          label: selected.minimized ? 'Restore selected tile' : 'Minimize selected tile',
+          icon: selected.minimized ? 'expand' : 'collapse',
+          run: () => toggleMinimize(selected),
+        },
+        { id: 'remove', label: 'Remove selected tile from canvas', icon: 'close', run: () => removeTile(selected) },
+      )
+    }
+    return list.map((command) => ({
+      ...command,
+      run: () => {
+        paletteOpen = false
+        command.run()
+      },
+    }))
+  })
 
   function pickHit(hit: SearchHit): void {
     paletteOpen = false
@@ -495,9 +554,19 @@
     )
   }
 
+  const CANVAS_KEYS: Record<string, () => void> = {
+    n: openNewTile,
+    f: fitAll,
+    '0': resetZoom,
+    '=': () => zoomBy(1.2),
+    '+': () => zoomBy(1.2),
+    '-': () => zoomBy(1 / 1.2),
+  }
+
   function handleWindowKeydown(event: KeyboardEvent): void {
     const key = event.key
     const mod = event.ctrlKey || event.metaKey
+    if (key === 'Alt') altHeld = true
 
     if (key === 'Escape') {
       if (interaction) {
@@ -543,8 +612,7 @@
 
     if (mod && event.shiftKey && !event.altKey && key.toLowerCase() === 'f') {
       event.preventDefault()
-      if (focusedId) exitFocus()
-      else if (selectedId) enterFocus(selectedId)
+      toggleFocusSelected()
       return
     }
 
@@ -579,15 +647,25 @@
     if (key === ' ' && !event.repeat && !focusedId) {
       event.preventDefault()
       spaceDown = true
+      return
+    }
+
+    if (focusedId || mod || event.altKey) return
+    const action = CANVAS_KEYS[key.toLowerCase()]
+    if (action) {
+      event.preventDefault()
+      action()
     }
   }
 
   function handleWindowKeyup(event: KeyboardEvent): void {
     if (event.key === ' ') spaceDown = false
+    if (event.key === 'Alt') altHeld = false
   }
 
   function handleWindowBlur(): void {
     spaceDown = false
+    altHeld = false
   }
 
   function interceptRefClick(event: MouseEvent): void {
@@ -689,116 +767,68 @@
 {#if !project}
   {#if loadError}
     <main class="boot" role="alert">
-      <div class="boot-mark danger"><Icon name="alert" size={26} /></div>
+      <span class="boot-mark danger"><Icon name="alert" size={20} /></span>
       <h1 class="boot-title">Cannot reach the project hub</h1>
       <p class="boot-copy">{loadError}</p>
-      <button
-        type="button"
-        class="add-btn"
-        onclick={() => {
-          retryLoad()
-        }}
-      >
-        <Icon name="refresh" size={15} /><span>Retry connection</span>
+      <button type="button" class="btn" onclick={retryLoad}>
+        <Icon name="refresh" size={14} /><span>Retry</span>
       </button>
     </main>
   {:else}
     <main class="boot" role="status" aria-live="polite">
-      <div class="boot-mark"><Icon name="logo" size={30} /></div>
-      <h1 class="boot-title">cairn</h1>
-      <div class="spinner" aria-hidden="true"></div>
-      <p class="boot-copy">Opening your spatial workspace…</p>
+      <span class="boot-mark"><Icon name="logo" size={22} /></span>
+      <span class="boot-bar" aria-hidden="true"></span>
+      <span class="sr-only">Opening workspace…</span>
     </main>
   {/if}
 {:else}
-  <div class={['app', interacting ? 'dragging' : '', isFocus ? 'focus-mode' : '']}>
+  <div class={['app', interacting && 'dragging', isFocus && 'focus-mode']}>
     <header class="topbar">
       <div class="brand">
-        <span class="brand-mark"><Icon name="logo" size={19} /></span>
+        <span class="brand-mark"><Icon name="logo" size={16} /></span>
         <span class="brand-name">cairn</span>
         <span class="brand-sep" aria-hidden="true">/</span>
         <span class="brand-canvas" title={project.canvas.name}>{project.canvas.name}</span>
       </div>
 
-      <button
-        type="button"
-        class="search-trigger"
-        onclick={openPalette}
-        aria-label="Search workspace"
-      >
-        <Icon name="search" size={15} />
-        <span class="search-label">Search pages, tickets, tiles…</span>
-        <kbd class="search-kbd">{modKey} K</kbd>
+      <button type="button" class="search-trigger" onclick={openPalette} aria-label="Open command palette">
+        <Icon name="search" size={14} />
+        <span class="search-label">Jump to tile, search, run a command</span>
+        <span class="search-keys"><kbd>{modKey}</kbd><kbd>K</kbd></span>
       </button>
 
       <div class="topbar-actions">
-        <span
-          class="conn conn-{conn}"
-          role="status"
-          aria-live="polite"
-          title={connTitle}
-        >
-          <span class="conn-dot" aria-hidden="true"></span>
-          <span class="conn-text">{connLabel}</span>
-        </span>
+        {#if conn === 'online'}
+          <span class="conn-dot online" role="status" title={connTitle} aria-label={connTitle}></span>
+        {:else}
+          <span class="conn conn-{conn}" role="status" aria-live="polite" title={connTitle}>
+            <span class="conn-dot" aria-hidden="true"></span>
+            <span class="conn-text">{connLabel}</span>
+          </span>
+        {/if}
 
         <div class="zoom-group" role="group" aria-label="Canvas zoom">
-          <button
-            type="button"
-            class="icon-btn"
-            onclick={() => zoomBy(1 / 1.2)}
-            aria-label="Zoom out"
-            title="Zoom out"
-          >
-            <Icon name="minus" size={15} />
+          <button type="button" class="icon-btn" onclick={() => zoomBy(1 / 1.2)} aria-label="Zoom out" title="Zoom out (−)">
+            <Icon name="minus" size={14} />
           </button>
-          <button
-            type="button"
-            class="zoom-readout"
-            onclick={resetZoom}
-            aria-label="Reset zoom to 100%"
-            title="Reset zoom"
-          >
+          <button type="button" class="zoom-readout" onclick={resetZoom} aria-label="Reset zoom to 100%" title="Reset zoom (0)">
             {formatZoom(viewport.zoom)}
           </button>
-          <button
-            type="button"
-            class="icon-btn"
-            onclick={() => zoomBy(1.2)}
-            aria-label="Zoom in"
-            title="Zoom in"
-          >
-            <Icon name="plus" size={15} />
+          <button type="button" class="icon-btn" onclick={() => zoomBy(1.2)} aria-label="Zoom in" title="Zoom in (+)">
+            <Icon name="plus" size={14} />
           </button>
-          <button
-            type="button"
-            class="icon-btn"
-            onclick={fitAll}
-            aria-label="Fit all tiles"
-            title="Fit all tiles"
-          >
-            <Icon name="fit" size={14} />
+          <button type="button" class="icon-btn" onclick={fitAll} aria-label="Fit all tiles" title="Fit all tiles (F)">
+            <Icon name="fit" size={13} />
           </button>
         </div>
 
-        <button
-          type="button"
-          class="icon-btn help-btn"
-          onclick={openHelp}
-          aria-label="Keyboard shortcuts"
-          title="Keyboard shortcuts (?)"
-        >
-          <Icon name="help" size={16} />
+        <button type="button" class="icon-btn help-btn" onclick={openHelp} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
+          <Icon name="keyboard" size={15} />
         </button>
 
-        <button
-          type="button"
-          class="add-btn"
-          onclick={openNewTile}
-          aria-label="New tile"
-        >
-          <Icon name="plus" size={15} />
-          <span class="add-label">New tile</span>
+        <button type="button" class="btn new-btn" onclick={openNewTile} aria-label="New tile" title="New tile (N)">
+          <Icon name="plus" size={14} />
+          <span class="new-label">New tile</span>
         </button>
       </div>
     </header>
@@ -806,9 +836,9 @@
     <div
       class={[
         'canvas-viewport',
-        isFocus ? 'focus-mode' : '',
-        panning ? 'panning' : '',
-        spaceDown && !panning && !isFocus ? 'space-pan' : '',
+        isFocus && 'focus-mode',
+        panning && 'panning',
+        spaceDown && !panning && !isFocus && 'space-pan',
       ]}
       role="application"
       aria-label="Spatial workspace canvas"
@@ -825,13 +855,14 @@
           </svg>
         {/if}
 
-        {#each ordered as tile (tile.id)}
+        {#each ordered as tile, index (tile.id)}
           <TileFrame
             {tile}
             {project}
             zoom={viewport.zoom}
             focused={focusedId === tile.id}
             selected={selectedId === tile.id}
+            badge={altHeld && !isFocus && index < 9 ? index + 1 : null}
             preview={preview && preview.id === tile.id ? preview.rect : null}
             ondragstart={startTileDrag}
             onresizestart={startTileResize}
@@ -846,49 +877,47 @@
       {#if ordered.length === 0}
         <div class="empty-canvas">
           <div class="empty-card">
-            <div class="empty-mark"><Icon name="logo" size={26} /></div>
-            <h2 class="empty-title">An empty canvas, ready for your project</h2>
-            <p class="empty-copy">
-              Spawn an agent, open a page, or drop a ticket board onto the workspace.
-            </p>
-            <button type="button" class="add-btn" onclick={openNewTile}>
-              <Icon name="plus" size={15} /><span>New tile</span>
+            <span class="empty-mark"><Icon name="logo" size={20} /></span>
+            <h2 class="empty-title">Empty canvas</h2>
+            <p class="empty-copy">Spawn an agent, open a page, or pin a ticket board.</p>
+            <button type="button" class="btn new-btn" onclick={openNewTile}>
+              <Icon name="plus" size={14} /><span>New tile</span><kbd>N</kbd>
             </button>
+            <dl class="empty-keys">
+              <div><dt><kbd>{modKey}</kbd><kbd>K</kbd></dt><dd>palette</dd></div>
+              <div><dt><kbd>Wheel</kbd></dt><dd>zoom</dd></div>
+              <div><dt><kbd>Space</kbd></dt><dd>+ drag to pan</dd></div>
+              <div><dt><kbd>Enter</kbd></dt><dd>focus-zoom</dd></div>
+              <div><dt><kbd>Alt</kbd><kbd>1–9</kbd></dt><dd>jump</dd></div>
+              <div><dt><kbd>?</kbd></dt><dd>all keys</dd></div>
+            </dl>
           </div>
         </div>
       {/if}
-
-      <div class="canvas-hint" aria-hidden="true">
-        <span><kbd>Wheel</kbd> zoom</span>
-        <span><kbd>Space</kbd> + drag pan</span>
-        <span><kbd>Enter</kbd> focus</span>
-        <span><kbd>Esc</kbd> overview</span>
-      </div>
     </div>
 
     {#if isFocus}
-      <button
-        type="button"
-        class="focus-exit"
-        onclick={exitFocus}
-        aria-label="Exit focus mode (Escape)"
-      >
-        <Icon name="exit" size={15} />
-        <span>Exit focus</span>
-        <kbd>Esc</kbd>
-      </button>
+      <div class="focus-tab">
+        <button type="button" class="focus-exit" onclick={exitFocus} aria-label="Return to canvas overview (Escape)">
+          <Icon name="exit" size={13} />
+          <span>Overview</span>
+          <kbd>Esc</kbd>
+        </button>
+      </div>
     {/if}
 
     {#if paletteOpen}
-      <CommandPalette {project} onclose={() => (paletteOpen = false)} onpick={pickHit} />
+      <CommandPalette
+        {project}
+        {commands}
+        onclose={() => (paletteOpen = false)}
+        onpick={pickHit}
+        onreveal={revealFromPalette}
+      />
     {/if}
 
     {#if newTileOpen}
-      <NewTileDialog
-        {project}
-        onclose={() => (newTileOpen = false)}
-        oncreated={handleTileCreated}
-      />
+      <NewTileDialog {project} onclose={() => (newTileOpen = false)} oncreated={handleTileCreated} />
     {/if}
 
     {#if helpOpen}
@@ -896,94 +925,27 @@
     {/if}
 
     {#if toast}
-      <div class="toast" role="status" aria-live="polite">
-        <Icon name="alert" size={15} />
-        <span class="toast-msg">{toast.message}</span>
-        <button
-          type="button"
-          class="toast-close"
-          aria-label="Dismiss notification"
-          onclick={() => (toast = null)}
-        >
-          <Icon name="close" size={13} />
-        </button>
-      </div>
+      {#key toast.id}
+        <div class="toast" role="status" aria-live="polite">
+          <span class="toast-icon"><Icon name="alert" size={14} /></span>
+          <span class="toast-msg" title={toast.message}>{toast.message}</span>
+          <button type="button" class="toast-close" aria-label="Dismiss" onclick={() => (toast = null)}>
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      {/key}
     {/if}
   </div>
 {/if}
 
 <style>
-  :global(:root) {
-    color-scheme: dark;
-    --bg: #101018;
-    --surface: #181820;
-    --surface-raised: #1b1b26;
-    --text: #e8e8f0;
-    --accent: #78e0c0;
-    --muted: #9898a8;
-    --border: #303040;
-    --danger: #f07a8a;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  }
-
-  :global(html),
-  :global(body) {
-    height: 100%;
-  }
-
-  :global(body) {
-    margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family:
-      system-ui,
-      -apple-system,
-      'Segoe UI',
-      Roboto,
-      'Helvetica Neue',
-      sans-serif;
-    -webkit-font-smoothing: antialiased;
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
     overflow: hidden;
-    overscroll-behavior: none;
-  }
-
-  :global(*),
-  :global(*::before),
-  :global(*::after) {
-    box-sizing: border-box;
-  }
-
-  :global(button),
-  :global(input),
-  :global(select),
-  :global(textarea) {
-    font: inherit;
-    color: inherit;
-  }
-
-  :global(button) {
-    cursor: pointer;
-  }
-
-  :global(kbd) {
-    font-family: var(--mono);
-    font-size: 10.5px;
-    line-height: 1;
-    padding: 3px 5px;
-    border-radius: 5px;
-    border: 1px solid var(--border);
-    background: rgba(16, 16, 24, 0.72);
-    color: var(--muted);
+    clip-path: inset(50%);
     white-space: nowrap;
-  }
-
-  :global(:focus-visible) {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-
-  :global(::selection) {
-    background: rgba(120, 224, 192, 0.28);
   }
 
   .app {
@@ -1000,19 +962,20 @@
     user-select: none;
   }
 
+  /* ── top bar ─────────────────────────────────────────── */
+
   .topbar {
     flex: none;
+    position: relative;
+    z-index: var(--z-chrome);
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 440px) minmax(0, 1fr);
     align-items: center;
     gap: 12px;
-    min-height: 54px;
-    padding: 8px 14px;
-    background: rgba(24, 24, 32, 0.92);
-    backdrop-filter: blur(14px);
-    border-bottom: 1px solid var(--border);
-    position: relative;
-    z-index: 50;
+    height: 44px;
+    padding: 0 10px 0 14px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border-faint);
   }
 
   .app.focus-mode .topbar {
@@ -1024,6 +987,7 @@
     align-items: center;
     gap: 7px;
     min-width: 0;
+    font-size: var(--fs-md);
   }
 
   .brand-mark {
@@ -1033,21 +997,17 @@
   }
 
   .brand-name {
-    font-size: 15px;
-    font-weight: 700;
-    letter-spacing: 0.02em;
+    font-weight: 650;
+    letter-spacing: 0.01em;
   }
 
   .brand-sep {
-    color: #4b4b60;
-    font-size: 13px;
+    color: var(--faint);
   }
 
   .brand-canvas {
-    font-size: 12px;
+    min-width: 0;
     color: var(--muted);
-    font-family: var(--mono);
-    max-width: 140px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1058,20 +1018,22 @@
     align-items: center;
     gap: 8px;
     width: 100%;
-    max-width: 460px;
-    justify-self: center;
-    padding: 7px 10px;
-    border-radius: 9px;
+    height: 30px;
+    padding: 0 6px 0 10px;
+    border-radius: var(--r-md);
     border: 1px solid var(--border);
-    background: rgba(16, 16, 24, 0.68);
-    color: var(--muted);
-    font-size: 12.5px;
+    background: var(--surface-sunken);
+    color: var(--faint);
+    font-size: var(--fs-sm);
     text-align: left;
+    transition:
+      border-color var(--dur) var(--ease-out),
+      color var(--dur) var(--ease-out);
   }
 
   .search-trigger:hover {
-    border-color: rgba(120, 224, 192, 0.42);
-    color: var(--text);
+    border-color: var(--border-strong);
+    color: var(--muted);
   }
 
   .search-label {
@@ -1082,14 +1044,16 @@
     text-overflow: ellipsis;
   }
 
-  .search-kbd {
+  .search-keys {
+    display: inline-flex;
+    gap: 3px;
     flex: none;
   }
 
   .topbar-actions {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     justify-self: end;
   }
 
@@ -1097,12 +1061,12 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 8px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: rgba(16, 16, 24, 0.5);
-    font-size: 11px;
-    color: var(--muted);
+    height: 24px;
+    padding: 0 9px;
+    border-radius: var(--r-pill);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: var(--fs-xs);
     white-space: nowrap;
   }
 
@@ -1110,54 +1074,44 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--muted);
+    background: currentColor;
     flex: none;
   }
 
-  .conn-online .conn-dot {
-    background: var(--accent);
-    box-shadow: 0 0 8px rgba(120, 224, 192, 0.8);
-  }
-
-  .conn-offline .conn-dot {
-    background: #f0b060;
+  .conn-dot.online {
+    margin: 0 6px;
+    background: var(--ok);
+    opacity: 0.7;
   }
 
   .conn-connecting .conn-dot {
-    background: #f0b060;
-    animation: conn-pulse 1.2s ease-in-out infinite;
-  }
-
-  @keyframes conn-pulse {
-    50% {
-      opacity: 0.35;
-    }
+    animation: pulse 1.2s ease-in-out infinite;
   }
 
   .zoom-group {
     display: inline-flex;
     align-items: center;
+    height: 30px;
     padding: 2px;
-    border-radius: 9px;
-    border: 1px solid var(--border);
-    background: rgba(16, 16, 24, 0.55);
+    border-radius: var(--r-md);
+    border: 1px solid var(--border-faint);
   }
 
   .zoom-readout {
-    min-width: 48px;
-    height: 28px;
-    padding: 0 6px;
+    min-width: 46px;
+    height: 24px;
+    padding: 0 4px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--r-sm);
     background: transparent;
-    color: #c8c8d8;
+    color: var(--muted);
     font-family: var(--mono);
-    font-size: 11.5px;
-    text-align: center;
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
   }
 
   .zoom-readout:hover {
-    background: rgba(48, 48, 64, 0.5);
+    background: var(--hover);
     color: var(--text);
   }
 
@@ -1167,41 +1121,52 @@
     padding: 0;
     display: grid;
     place-items: center;
-    border-radius: 7px;
-    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    border: 0;
     background: transparent;
     color: var(--muted);
     flex: none;
   }
 
   .zoom-group .icon-btn {
-    width: 27px;
-    height: 27px;
+    width: 24px;
+    height: 24px;
   }
 
   .icon-btn:hover {
-    background: rgba(48, 48, 64, 0.55);
+    background: var(--hover);
     color: var(--text);
   }
 
-  .add-btn {
+  .btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    padding: 7px 12px;
-    border-radius: 8px;
-    border: 1px solid transparent;
-    background: var(--accent);
-    color: #0c1714;
-    font-size: 12.5px;
-    font-weight: 650;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: var(--fs-sm);
+    font-weight: 550;
     white-space: nowrap;
+    transition:
+      background var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out);
   }
 
-  .add-btn:hover {
-    filter: brightness(1.07);
+  .btn:hover {
+    background: var(--surface-3);
+    border-color: var(--faint);
   }
+
+  .btn kbd {
+    margin-left: 2px;
+  }
+
+  /* ── canvas ──────────────────────────────────────────── */
 
   .canvas-viewport {
     position: relative;
@@ -1213,13 +1178,9 @@
   }
 
   .canvas-viewport:not(.focus-mode) {
-    background-image: radial-gradient(circle, rgba(120, 224, 192, 0.1) 1px, transparent 1.2px);
-    background-size: var(--dot-size, 24px) var(--dot-size, 24px);
-    background-position: var(--dot-x, 0px) var(--dot-y, 0px);
-  }
-
-  .canvas-viewport.focus-mode {
-    background-image: none;
+    background-image: radial-gradient(circle, rgb(255 255 255 / 0.07) 0.9px, transparent 1.2px);
+    background-size: var(--dot-size) var(--dot-size);
+    background-position: var(--dot-x) var(--dot-y);
   }
 
   .canvas-viewport.panning {
@@ -1239,10 +1200,6 @@
     transform-origin: 0 0;
   }
 
-  .app.dragging .tile {
-    transition: none;
-  }
-
   .links {
     position: absolute;
     left: 0;
@@ -1256,53 +1213,24 @@
 
   .link {
     fill: none;
-    stroke: rgba(120, 224, 192, 0.34);
-    stroke-width: 1.5;
-    stroke-dasharray: 4 6;
+    stroke: rgb(255 255 255 / 0.16);
+    stroke-width: 1.25;
+    stroke-dasharray: 3 6;
     stroke-linecap: round;
     vector-effect: non-scaling-stroke;
   }
 
   .link.msg {
-    stroke: rgba(152, 152, 168, 0.28);
-    stroke-dasharray: 2 7;
+    stroke: color-mix(in oklab, var(--accent) 38%, transparent);
+    stroke-dasharray: 1 6;
   }
 
-  .canvas-viewport.focus-mode .tile:not(.focused) {
-    display: none;
-  }
-
+  .canvas-viewport.focus-mode :global(.tile:not(.focused)),
   .canvas-viewport.focus-mode .links {
     display: none;
   }
 
-  .canvas-hint {
-    position: absolute;
-    left: 50%;
-    bottom: 12px;
-    transform: translateX(-50%);
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 6px 12px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: rgba(24, 24, 32, 0.82);
-    color: var(--muted);
-    font-size: 11px;
-    white-space: nowrap;
-    pointer-events: none;
-    z-index: 20;
-    backdrop-filter: blur(8px);
-  }
-
-  .canvas-hint kbd {
-    margin-right: 3px;
-  }
-
-  .app.focus-mode .canvas-hint {
-    display: none;
-  }
+  /* ── empty / boot ────────────────────────────────────── */
 
   .empty-canvas {
     position: absolute;
@@ -1316,117 +1244,64 @@
 
   .empty-card {
     pointer-events: auto;
-    max-width: 400px;
-    text-align: center;
-    padding: 26px 24px;
-    border-radius: 16px;
-    border: 1px solid var(--border);
-    background: rgba(24, 24, 32, 0.9);
-    box-shadow: 0 24px 60px -28px rgba(0, 0, 0, 0.8);
+    width: min(360px, 100%);
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+    text-align: center;
   }
 
-  .empty-mark {
-    width: 48px;
-    height: 48px;
+  .empty-mark,
+  .boot-mark {
+    width: 40px;
+    height: 40px;
     display: grid;
     place-items: center;
-    border-radius: 14px;
-    background: rgba(120, 224, 192, 0.1);
-    border: 1px solid rgba(120, 224, 192, 0.28);
+    border-radius: var(--r-lg);
+    border: 1px solid var(--border);
+    background: var(--surface);
     color: var(--accent);
-    margin-bottom: 4px;
+    margin-bottom: 6px;
   }
 
   .empty-title {
     margin: 0;
-    font-size: 15px;
-    font-weight: 650;
+    font-size: var(--fs-lg);
+    font-weight: 600;
   }
 
   .empty-copy {
-    margin: 0 0 8px;
-    font-size: 12.5px;
-    line-height: 1.5;
+    margin: 0 0 10px;
+    font-size: var(--fs-sm);
     color: var(--muted);
   }
 
-  .focus-exit {
-    position: fixed;
-    top: 12px;
-    right: 12px;
-    z-index: 1200;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 7px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: rgba(24, 24, 32, 0.78);
-    color: var(--text);
-    font-size: 12px;
-    backdrop-filter: blur(10px);
-    opacity: 0.58;
-    transition:
-      opacity 0.15s ease,
-      background 0.15s ease;
+  .empty-keys {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 18px;
+    margin: 22px 0 0;
+    width: 100%;
   }
 
-  .focus-exit:hover,
-  .focus-exit:focus-visible {
-    opacity: 1;
-    background: rgba(30, 30, 42, 0.95);
-  }
-
-  .toast {
-    position: fixed;
-    left: 50%;
-    bottom: 52px;
-    transform: translateX(-50%);
-    z-index: 1700;
+  .empty-keys div {
     display: flex;
     align-items: center;
     gap: 8px;
-    max-width: min(540px, calc(100vw - 24px));
-    padding: 9px 10px 9px 12px;
-    border-radius: 10px;
-    border: 1px solid rgba(240, 122, 138, 0.45);
-    background: #231b24;
-    color: var(--text);
-    font-size: 12.5px;
-    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+    font-size: var(--fs-xs);
+    color: var(--faint);
   }
 
-  .toast > :global(svg) {
-    color: #f09aa6;
+  .empty-keys dt {
+    display: inline-flex;
+    gap: 3px;
+    min-width: 64px;
+    justify-content: flex-end;
   }
 
-  .toast-msg {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .toast-close {
-    flex: none;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    display: grid;
-    place-items: center;
-    border-radius: 6px;
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-  }
-
-  .toast-close:hover {
-    background: rgba(48, 48, 64, 0.55);
-    color: var(--text);
+  .empty-keys dd {
+    margin: 0;
   }
 
   .boot {
@@ -1443,127 +1318,185 @@
     text-align: center;
   }
 
-  .boot-mark {
-    width: 60px;
-    height: 60px;
-    display: grid;
-    place-items: center;
-    border-radius: 18px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--accent);
-    box-shadow: 0 20px 50px -22px rgba(120, 224, 192, 0.35);
-  }
-
   .boot-mark.danger {
-    color: #f09aa6;
-    border-color: rgba(240, 122, 138, 0.4);
-    box-shadow: none;
+    color: var(--danger);
   }
 
   .boot-title {
-    margin: 4px 0 0;
-    font-size: 18px;
-    font-weight: 700;
-    letter-spacing: 0.02em;
+    margin: 0;
+    font-size: var(--fs-lg);
+    font-weight: 600;
   }
 
   .boot-copy {
-    margin: 0;
+    margin: 0 0 8px;
     max-width: 420px;
-    font-size: 13px;
+    font-size: var(--fs-sm);
     line-height: 1.5;
     color: var(--muted);
   }
 
-  .spinner {
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    border: 2px solid rgba(120, 224, 192, 0.2);
-    border-top-color: var(--accent);
-    animation: spin 0.8s linear infinite;
+  .boot-bar {
+    position: relative;
+    width: 96px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--border);
+    overflow: hidden;
   }
 
-  @keyframes spin {
+  .boot-bar::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    width: 40%;
+    border-radius: 2px;
+    background: var(--accent);
+    animation: slide 1.1s var(--ease-in-out) infinite;
+  }
+
+  /* ── focus-zoom ──────────────────────────────────────── */
+
+  .focus-tab {
+    position: fixed;
+    top: 0;
+    left: 50%;
+    z-index: var(--z-focus-chrome);
+    width: 200px;
+    height: 10px;
+    transform: translateX(-50%);
+    display: flex;
+    justify-content: center;
+  }
+
+  .focus-exit {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    margin-top: 8px;
+    padding: 0 6px 0 10px;
+    border-radius: var(--r-pill);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-raised);
+    color: var(--text-2);
+    font-size: var(--fs-xs);
+    box-shadow: var(--shadow-pop);
+    opacity: 0;
+    transform: translateY(-14px);
+    pointer-events: none;
+    transition:
+      opacity var(--dur) var(--ease-out),
+      transform var(--dur) var(--ease-out);
+  }
+
+  .focus-tab:hover .focus-exit,
+  .focus-exit:hover,
+  .focus-exit:focus-visible {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+
+  /* ── toast ───────────────────────────────────────────── */
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: var(--z-toast);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: min(520px, calc(100vw - 24px));
+    height: 34px;
+    padding: 0 4px 0 11px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-raised);
+    color: var(--text);
+    font-size: var(--fs-sm);
+    box-shadow: var(--shadow-pop);
+    animation: toast-in var(--dur-slow) var(--ease-out);
+  }
+
+  .toast-icon {
+    display: inline-flex;
+    color: var(--danger);
+  }
+
+  .toast-msg {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .toast-close {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    border-radius: var(--r-sm);
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+  }
+
+  .toast-close:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  @keyframes pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  @keyframes slide {
+    from {
+      transform: translateX(-100%);
+    }
     to {
-      transform: rotate(360deg);
+      transform: translateX(250%);
     }
   }
 
-  @media (max-width: 960px) {
-    .brand-canvas,
-    .brand-sep,
-    .search-kbd,
-    .conn-text {
-      display: none;
-    }
-
-    .search-trigger {
-      max-width: 360px;
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 6px);
     }
   }
 
-  @media (max-width: 760px) {
+  /* ── responsive ──────────────────────────────────────── */
+
+  @media (max-width: 900px) {
     .topbar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      padding: 8px 10px;
+      grid-template-columns: auto minmax(0, 1fr) auto;
     }
 
-    .brand {
-      flex: 1 1 auto;
-    }
-
-    .topbar-actions {
-      flex: none;
-    }
-
-    .search-trigger {
-      order: 3;
-      flex: 1 1 100%;
-      max-width: none;
-      justify-self: auto;
-    }
-
+    .brand-sep,
+    .brand-canvas,
+    .search-keys,
     .help-btn {
       display: none;
     }
-
-    .canvas-hint {
-      display: none;
-    }
   }
 
-  @media (max-width: 480px) {
-    .conn {
+  @media (max-width: 620px) {
+    .zoom-group,
+    .new-label {
       display: none;
     }
 
-    .add-label {
-      display: none;
-    }
-
-    .add-btn {
-      padding: 7px 9px;
-    }
-
-    .zoom-readout {
-      min-width: 42px;
-    }
-
-    .focus-exit {
-      top: 8px;
-      right: 8px;
-      padding: 6px 9px;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .conn-connecting .conn-dot,
-    .spinner {
-      animation: none;
+    .new-btn {
+      width: 30px;
+      padding: 0;
     }
   }
 </style>

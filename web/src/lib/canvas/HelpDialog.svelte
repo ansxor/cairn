@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import Icon from './Icon.svelte'
 
   interface Props {
     onclose: () => void
@@ -9,34 +8,48 @@
   let { onclose }: Props = $props()
   let dialogEl = $state<HTMLDivElement | null>(null)
 
+  const mod =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.userAgent ?? '') ? '⌘' : 'Ctrl'
+
   const groups = [
     {
-      title: 'Navigation',
+      title: 'Canvas',
       items: [
+        { keys: [mod, 'K'], action: 'Command palette' },
+        { keys: ['N'], action: 'New tile' },
+        { keys: ['Alt', '1–9'], action: 'Jump to tile' },
+        { keys: ['F'], action: 'Fit all tiles' },
+        { keys: ['+', '−'], action: 'Zoom in / out' },
+        { keys: ['0'], action: 'Reset zoom' },
+        { keys: ['Space', 'drag'], action: 'Pan' },
         { keys: ['Wheel'], action: 'Zoom to cursor' },
-        { keys: ['Space', 'Drag'], action: 'Pan the canvas' },
-        { keys: ['Middle drag'], action: 'Pan the canvas' },
-        { keys: ['Alt', '1–9'], action: 'Jump to a tile' },
-        { keys: ['Ctrl', 'K'], action: 'Search pages, tickets, tiles, commits' },
-        { keys: ['?'], action: 'Show this shortcut guide' },
       ],
     },
     {
-      title: 'Focus zoom',
+      title: 'Focus-zoom',
       items: [
-        { keys: ['Enter'], action: 'Focus the selected tile fullscreen' },
-        { keys: ['Double-click'], action: 'Focus a tile from its titlebar' },
-        { keys: ['Ctrl', 'Shift', 'F'], action: 'Toggle focus zoom' },
-        { keys: ['Esc'], action: 'Return to the spatial overview' },
+        { keys: ['Enter'], action: 'Focus selected tile' },
+        { keys: ['Esc'], action: 'Back to overview' },
+        { keys: [mod, '⇧', 'F'], action: 'Toggle focus' },
+        { keys: ['dbl-click'], action: 'Focus from titlebar' },
+      ],
+    },
+    {
+      title: 'Palette',
+      items: [
+        { keys: ['↑', '↓'], action: 'Move' },
+        { keys: ['↵'], action: 'Open / focus' },
+        { keys: ['⇧', '↵'], action: 'Show tile on canvas' },
+        { keys: ['>'], action: 'Commands only' },
       ],
     },
     {
       title: 'Tiles',
       items: [
-        { keys: ['Titlebar drag'], action: 'Move a tile (snaps to the 20px grid)' },
-        { keys: ['Edge drag'], action: 'Resize a tile' },
-        { keys: ['Minimize'], action: 'Collapse a tile to its titlebar' },
-        { keys: ['×'], action: 'Remove a tile from the canvas' },
+        { keys: ['drag title'], action: 'Move (20px grid)' },
+        { keys: ['drag edge'], action: 'Resize' },
+        { keys: ['Esc'], action: 'Deselect' },
+        { keys: ['?'], action: 'This sheet' },
       ],
     },
   ]
@@ -46,246 +59,118 @@
   })
 </script>
 
-<button
-  type="button"
-  class="modal-backdrop"
-  aria-label="Close keyboard shortcuts"
-  onclick={onclose}
-></button>
+<button type="button" class="scrim" aria-label="Close keyboard shortcuts" tabindex="-1" onclick={onclose}></button>
 
-<div class="modal-shell">
-  <div
-    class="dialog"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="shortcuts-heading"
-    tabindex="-1"
-    bind:this={dialogEl}
-  >
-    <header class="dialog-head">
-      <div>
-        <h2 id="shortcuts-heading" class="dialog-title">Keyboard &amp; canvas shortcuts</h2>
-        <p class="dialog-sub">Move quickly across the spatial workspace.</p>
-      </div>
-      <button
-        type="button"
-        class="close-btn"
-        aria-label="Close keyboard shortcuts"
-        onclick={onclose}
-      >
-        <Icon name="close" size={15} />
-      </button>
-    </header>
-
-    <div class="dialog-body">
-      {#each groups as group (group.title)}
-        <section class="group" aria-label={group.title}>
-          <h3 class="group-title">{group.title}</h3>
-          <dl class="shortcut-list">
-            {#each group.items as item (item.action)}
-              <div class="shortcut">
-                <dt class="keys">
-                  {#each item.keys as key, index (key + index)}
-                    {#if index > 0}<span class="plus">+</span>{/if}
-                    <kbd>{key}</kbd>
-                  {/each}
-                </dt>
-                <dd class="action">{item.action}</dd>
-              </div>
-            {/each}
-          </dl>
-        </section>
-      {/each}
-    </div>
-
-    <footer class="dialog-foot">
-      <span class="hint"><kbd>Esc</kbd> closes this guide</span>
-      <button type="button" class="close-action" onclick={onclose}>Done</button>
-    </footer>
+<div class="shell">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" tabindex="-1" bind:this={dialogEl}>
+    {#each groups as group (group.title)}
+      <section class="group">
+        <h3 class="group-title">{group.title}</h3>
+        <dl>
+          {#each group.items as item (item.action)}
+            <div class="row">
+              <dt>{#each item.keys as key, index (key + index)}<kbd>{key}</kbd>{/each}</dt>
+              <dd>{item.action}</dd>
+            </div>
+          {/each}
+        </dl>
+      </section>
+    {/each}
   </div>
 </div>
 
 <style>
-  .modal-backdrop {
+  .scrim {
     position: fixed;
     inset: 0;
-    z-index: 1550;
+    z-index: var(--z-overlay);
     padding: 0;
     border: 0;
-    background: rgba(6, 6, 12, 0.68);
-    backdrop-filter: blur(5px);
+    background: var(--scrim);
     cursor: default;
+    animation: fade var(--dur) var(--ease-out);
   }
 
-  .modal-shell {
+  .shell {
     position: fixed;
     inset: 0;
-    z-index: 1560;
+    z-index: calc(var(--z-overlay) + 10);
     display: grid;
     place-items: center;
     padding: 16px;
     pointer-events: none;
   }
 
-  .dialog {
+  .sheet {
     pointer-events: auto;
-    width: min(620px, 100%);
+    width: min(600px, 100%);
     max-height: calc(100dvh - 32px);
-    display: flex;
-    flex-direction: column;
-    background: var(--surface-raised, #1b1b26);
-    border: 1px solid var(--border, #303040);
-    border-radius: 16px;
-    box-shadow: 0 34px 80px -28px rgba(0, 0, 0, 0.86);
-    color: var(--text, #e8e8f0);
-    overflow: hidden;
-    outline: none;
-  }
-
-  .dialog-head {
-    flex: none;
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 16px 18px 13px;
-    border-bottom: 1px solid var(--border, #303040);
-  }
-
-  .dialog-title {
-    margin: 0;
-    font-size: 15px;
-    font-weight: 650;
-  }
-
-  .dialog-sub {
-    margin: 3px 0 0;
-    font-size: 12px;
-    color: var(--muted, #9898a8);
-  }
-
-  .close-btn {
-    flex: none;
-    width: 30px;
-    height: 30px;
-    display: grid;
-    place-items: center;
-    border-radius: 8px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--muted, #9898a8);
-    cursor: pointer;
-  }
-
-  .close-btn:hover {
-    background: rgba(48, 48, 64, 0.55);
-    color: var(--text, #e8e8f0);
-  }
-
-  .dialog-body {
     overflow-y: auto;
-    padding: 6px 18px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .group {
-    padding-top: 10px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 22px 32px;
+    padding: 22px 24px 24px;
+    background: var(--surface-raised);
+    border-radius: var(--r-xl);
+    box-shadow: var(--shadow-pop);
+    color: var(--text);
+    outline: none;
+    animation: rise var(--dur-slow) var(--ease-out);
   }
 
   .group-title {
-    margin: 0 0 7px;
-    font-size: 10.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--accent, #78e0c0);
+    margin: 0 0 8px;
+    font-size: var(--fs-2xs);
     font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    color: var(--faint);
   }
 
-  .shortcut-list {
+  dl {
     margin: 0;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 2px;
   }
 
-  .shortcut {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    padding: 6px 9px;
-    border-radius: 8px;
-    background: rgba(16, 16, 24, 0.42);
-    border: 1px solid rgba(48, 48, 64, 0.55);
-  }
-
-  .keys {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex: none;
-    flex-wrap: wrap;
-  }
-
-  .plus {
-    color: var(--muted, #9898a8);
-    font-size: 10px;
-  }
-
-  .action {
-    margin: 0;
-    font-size: 12px;
-    color: #c8c8d8;
-    text-align: right;
-    line-height: 1.35;
-  }
-
-  .dialog-foot {
-    flex: none;
+  .row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 11px 18px;
-    border-top: 1px solid var(--border, #303040);
-    background: rgba(16, 16, 24, 0.32);
+    min-height: 26px;
   }
 
-  .hint {
-    font-size: 11.5px;
-    color: var(--muted, #9898a8);
+  dt {
+    display: inline-flex;
+    gap: 3px;
+    flex: none;
+    order: 2;
   }
 
-  .hint kbd {
-    margin-right: 4px;
+  dd {
+    margin: 0;
+    font-size: var(--fs-sm);
+    color: var(--text-2);
   }
 
-  .close-action {
-    padding: 7px 14px;
-    border-radius: 8px;
-    border: 1px solid rgba(120, 224, 192, 0.36);
-    background: rgba(120, 224, 192, 0.12);
-    color: var(--accent, #78e0c0);
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .close-action:hover {
-    background: rgba(120, 224, 192, 0.18);
-  }
-
-  @media (max-width: 480px) {
-    .shortcut {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 4px;
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(4px) scale(0.99);
     }
+  }
 
-    .action {
-      text-align: left;
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .sheet {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 </style>

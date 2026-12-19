@@ -222,7 +222,7 @@
   .icon {
     width: 14px;
     height: 14px;
-    color: var(--accent);
+    color: var(--text-2);
     flex: none;
   }
 
@@ -276,14 +276,14 @@
   }
 
   .btn:hover:not(:disabled) {
-    border-color: #4a4a64;
-    background: #2a2a3a;
+    border-color: var(--border-strong);
+    background: var(--surface-3);
   }
 
   .btn:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 1.5px solid var(--accent);
     outline-offset: 1px;
   }
 
@@ -293,22 +293,22 @@
   }
 
   .btn.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #06251e;
+    background: var(--text);
+    border-color: var(--text);
+    color: var(--bg);
     font-weight: 650;
   }
 
   .btn.primary:hover:not(:disabled) {
-    background: #8debd0;
-    border-color: #8debd0;
+    background: var(--text-bright);
+    border-color: var(--text-bright);
   }
 
   .btn.subtler {
     background: transparent;
     padding: 2px 8px;
-    border-color: rgba(255, 138, 138, 0.35);
-    color: #ffd0d0;
+    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
+    color: var(--danger);
   }
 
   .banner {
@@ -323,9 +323,9 @@
   }
 
   .banner.error {
-    color: #ffc4c4;
-    background: #2a1a1e;
-    border-color: rgba(255, 138, 138, 0.35);
+    color: var(--danger);
+    background: var(--danger-soft);
+    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
   }
 
   .message-scroll {
@@ -337,7 +337,7 @@
     flex-direction: column;
     gap: 8px;
     scrollbar-width: thin;
-    scrollbar-color: #3a3a50 transparent;
+    scrollbar-color: var(--border-strong) transparent;
   }
 
   .message-scroll.empty {
@@ -381,21 +381,21 @@
   }
 
   .board-msg.from-human {
-    background: #1c2430;
-    border-color: #32465e;
+    background: var(--surface-3);
+    border-color: var(--border-strong);
   }
 
   .board-msg.kind-blocker {
-    border-color: rgba(255, 138, 138, 0.45);
-    background: #241a1d;
+    border-color: color-mix(in oklab, var(--danger) 45%, transparent);
+    background: var(--danger-soft);
   }
 
   .board-msg.kind-handoff {
-    border-color: rgba(156, 200, 255, 0.4);
+    border-color: color-mix(in oklab, var(--info) 40%, transparent);
   }
 
   .board-msg.kind-artifact {
-    border-color: rgba(255, 159, 208, 0.4);
+    border-color: color-mix(in oklab, var(--text-2) 40%, transparent);
   }
 
   .msg-head {
@@ -410,9 +410,9 @@
     width: 18px;
     height: 18px;
     border-radius: 50%;
-    background: #263038;
-    border: 1px solid #3b4a52;
-    color: var(--accent);
+    background: var(--surface-3);
+    border: 1px solid var(--border);
+    color: var(--text-2);
     font-size: 9.5px;
     font-weight: 700;
     display: inline-flex;
@@ -422,8 +422,8 @@
   }
 
   .from-human .avatar {
-    background: #2a3444;
-    border-color: #405672;
+    background: var(--surface-3);
+    border-color: var(--border-strong);
     color: var(--info);
   }
 
@@ -448,18 +448,18 @@
   }
 
   .kind-blocker .kind-tag {
-    color: #ffadad;
-    border-color: rgba(255, 138, 138, 0.4);
+    color: var(--danger);
+    border-color: color-mix(in oklab, var(--danger) 40%, transparent);
   }
 
   .kind-handoff .kind-tag {
     color: var(--info);
-    border-color: rgba(156, 200, 255, 0.4);
+    border-color: color-mix(in oklab, var(--info) 40%, transparent);
   }
 
   .kind-artifact .kind-tag {
-    color: #ff9fd0;
-    border-color: rgba(255, 159, 208, 0.4);
+    color: var(--text-2);
+    border-color: color-mix(in oklab, var(--text-2) 40%, transparent);
   }
 
   .time {
@@ -501,10 +501,18 @@
   }
 
   .composer textarea::placeholder {
-    color: #6f6f84;
+    color: var(--faint);
   }
 
   .send-btn {
     height: 30px;
+  }
+
+  .board-tile.is-focused {
+    background: var(--bg);
+  }
+
+  .board-tile.is-focused .message-scroll {
+    padding-inline: max(12px, calc((100% - 760px) / 2));
   }
 </style>

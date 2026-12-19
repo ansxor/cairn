@@ -198,7 +198,24 @@
   onMount(() => {
     dialogEl?.focus()
   })
+
+  function handleKindKeys(event: KeyboardEvent): void {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return
+    const target = event.target instanceof Element ? event.target : null
+    if (target?.closest('input, textarea, select, [contenteditable]')) return
+    const index = TILE_KINDS.findIndex((info) => info.kind === selectedKind)
+    let next = -1
+    if (event.key === 'ArrowDown' || event.key === 'j') next = (index + 1) % TILE_KINDS.length
+    else if (event.key === 'ArrowUp' || event.key === 'k') next = (index - 1 + TILE_KINDS.length) % TILE_KINDS.length
+    else if (/^[1-9]$/.test(event.key)) next = Number(event.key) - 1
+    const info = TILE_KINDS[next]
+    if (!info) return
+    event.preventDefault()
+    selectKind(info.kind)
+  }
 </script>
+
+<svelte:window onkeydown={handleKindKeys} />
 
 <button
   type="button"
@@ -235,7 +252,7 @@
       <div class="kind-panel">
         <span class="panel-label">Tile kind</span>
         <div class="kind-list" role="group" aria-label="Tile kind">
-          {#each TILE_KINDS as info (info.kind)}
+          {#each TILE_KINDS as info, index (info.kind)}
             <button
               type="button"
               class={['kind-btn', selectedKind === info.kind ? 'active' : '']}
@@ -247,6 +264,7 @@
                 <span class="kind-name">{info.label}</span>
                 <span class="kind-desc">{info.description}</span>
               </span>
+              <kbd class="kind-key" aria-hidden="true">{index + 1}</kbd>
             </button>
           {/each}
         </div>
@@ -461,18 +479,17 @@
   .modal-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 1500;
+    z-index: var(--z-overlay);
     padding: 0;
     border: 0;
-    background: rgba(6, 6, 12, 0.68);
-    backdrop-filter: blur(5px);
+    background: var(--scrim);
     cursor: default;
   }
 
   .modal-shell {
     position: fixed;
     inset: 0;
-    z-index: 1520;
+    z-index: calc(var(--z-overlay) + 10);
     display: grid;
     place-items: center;
     padding: 16px;
@@ -485,13 +502,11 @@
     max-height: calc(100dvh - 32px);
     display: flex;
     flex-direction: column;
-    background: var(--surface-raised, #1b1b26);
-    border: 1px solid var(--border, #303040);
-    border-radius: 16px;
-    box-shadow:
-      0 34px 80px -28px rgba(0, 0, 0, 0.86),
-      0 0 0 1px rgba(0, 0, 0, 0.3);
-    color: var(--text, #e8e8f0);
+    background: var(--surface-raised);
+    border-radius: var(--r-xl);
+    box-shadow: var(--shadow-pop);
+    animation: rise var(--dur-slow) var(--ease-out);
+    color: var(--text);
     overflow: hidden;
     outline: none;
   }
@@ -503,9 +518,8 @@
     justify-content: space-between;
     gap: 12px;
     padding: 16px 18px 14px;
-    border-bottom: 1px solid var(--border, #303040);
-    background: linear-gradient(180deg, rgba(30, 30, 42, 0.75), rgba(27, 27, 38, 0.2));
-  }
+    border-bottom: 1px solid var(--border);
+      }
 
   .dialog-title {
     margin: 0;
@@ -517,7 +531,7 @@
   .dialog-sub {
     margin: 3px 0 0;
     font-size: 12px;
-    color: var(--muted, #9898a8);
+    color: var(--muted);
   }
 
   .close-btn {
@@ -526,16 +540,16 @@
     height: 30px;
     display: grid;
     place-items: center;
-    border-radius: 8px;
+    border-radius: var(--r-md);
     border: 1px solid transparent;
     background: transparent;
-    color: var(--muted, #9898a8);
+    color: var(--muted);
     cursor: pointer;
   }
 
   .close-btn:hover {
-    background: rgba(48, 48, 64, 0.55);
-    color: var(--text, #e8e8f0);
+    background: var(--hover);
+    color: var(--text);
   }
 
   .dialog-body {
@@ -547,8 +561,8 @@
 
   .kind-panel {
     padding: 14px 12px;
-    border-right: 1px solid var(--border, #303040);
-    background: rgba(16, 16, 24, 0.32);
+    border-right: 1px solid var(--border);
+    background: var(--surface-sunken);
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -558,7 +572,7 @@
     font-size: 10.5px;
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    color: var(--muted, #9898a8);
+    color: var(--muted);
     padding: 0 6px;
   }
 
@@ -574,32 +588,43 @@
     gap: 9px;
     width: 100%;
     padding: 8px 9px;
-    border-radius: 9px;
+    border-radius: var(--r-md);
     border: 1px solid transparent;
     background: transparent;
-    color: var(--text, #e8e8f0);
+    color: var(--text);
     text-align: left;
     cursor: pointer;
   }
 
   .kind-btn:hover {
-    background: rgba(48, 48, 64, 0.42);
+    background: var(--hover);
   }
 
   .kind-btn.active {
-    background: rgba(120, 224, 192, 0.1);
-    border-color: rgba(120, 224, 192, 0.36);
+    background: var(--active);
   }
 
   .kind-icon {
-    color: var(--muted, #9898a8);
+    color: var(--muted);
     display: inline-flex;
     margin-top: 1px;
     flex: none;
   }
 
+  .kind-key {
+    margin-left: auto;
+    align-self: center;
+    opacity: 0;
+    transition: opacity var(--dur) var(--ease-out);
+  }
+
+  .kind-btn:hover .kind-key,
+  .kind-btn.active .kind-key {
+    opacity: 1;
+  }
+
   .kind-btn.active .kind-icon {
-    color: var(--accent, #78e0c0);
+    color: var(--accent);
   }
 
   .kind-text {
@@ -617,7 +642,7 @@
   .kind-desc {
     font-size: 10.5px;
     line-height: 1.3;
-    color: var(--muted, #9898a8);
+    color: var(--muted);
   }
 
   .config-panel {
@@ -640,10 +665,10 @@
     flex: none;
     display: grid;
     place-items: center;
-    border-radius: 10px;
-    background: rgba(120, 224, 192, 0.1);
-    border: 1px solid rgba(120, 224, 192, 0.25);
-    color: var(--accent, #78e0c0);
+    border-radius: var(--r-lg);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-2);
   }
 
   .config-title {
@@ -655,7 +680,7 @@
   .config-desc {
     margin: 2px 0 0;
     font-size: 12px;
-    color: var(--muted, #9898a8);
+    color: var(--muted);
     line-height: 1.4;
   }
 
@@ -669,7 +694,7 @@
   .field-label {
     font-size: 11.5px;
     font-weight: 550;
-    color: #c8c8d8;
+    color: var(--text-2);
   }
 
   .field-row {
@@ -682,21 +707,21 @@
     width: 100%;
     min-height: 36px;
     padding: 7px 10px;
-    border-radius: 8px;
-    border: 1px solid var(--border, #303040);
-    background: rgba(16, 16, 24, 0.72);
-    color: var(--text, #e8e8f0);
+    border-radius: var(--r-md);
+    border: 1px solid var(--border);
+    background: var(--surface-sunken);
+    color: var(--text);
     font-size: 13px;
     outline: none;
   }
 
   .input::placeholder {
-    color: #6f6f82;
+    color: var(--faint);
   }
 
   .input:focus-visible {
-    border-color: rgba(120, 224, 192, 0.7);
-    box-shadow: 0 0 0 3px rgba(120, 224, 192, 0.14);
+    border-color: var(--accent-line);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
 
   .textarea {
@@ -714,21 +739,21 @@
     margin: 0;
     font-size: 12px;
     line-height: 1.5;
-    color: var(--muted, #9898a8);
+    color: var(--muted);
     padding: 9px 11px;
-    border-radius: 9px;
-    border: 1px dashed rgba(48, 162, 139, 0.32);
-    background: rgba(120, 224, 192, 0.04);
+    border-radius: var(--r-md);
+    border: 1px dashed var(--border);
+    background: transparent;
   }
 
   .form-error {
     margin: 0;
     font-size: 12px;
-    color: #f09aa6;
+    color: var(--danger);
     padding: 8px 10px;
-    border-radius: 8px;
-    border: 1px solid rgba(240, 122, 138, 0.36);
-    background: rgba(240, 122, 138, 0.08);
+    border-radius: var(--r-md);
+    border: 1px solid color-mix(in oklab, var(--danger) 36%, transparent);
+    background: color-mix(in oklab, var(--danger) 8%, transparent);
   }
 
   .config-footer {
@@ -745,7 +770,7 @@
     justify-content: center;
     gap: 6px;
     padding: 8px 13px;
-    border-radius: 8px;
+    border-radius: var(--r-md);
     border: 1px solid transparent;
     font-size: 12.5px;
     font-weight: 600;
@@ -759,22 +784,29 @@
 
   .btn.ghost {
     background: transparent;
-    border-color: var(--border, #303040);
-    color: var(--muted, #9898a8);
+    border-color: var(--border);
+    color: var(--muted);
   }
 
   .btn.ghost:hover:not(:disabled) {
-    color: var(--text, #e8e8f0);
-    background: rgba(48, 48, 64, 0.45);
+    color: var(--text);
+    background: var(--hover);
   }
 
   .btn.primary {
-    background: var(--accent, #78e0c0);
-    color: #0c1714;
+    background: var(--text);
+    color: var(--bg);
   }
 
   .btn.primary:hover:not(:disabled) {
-    filter: brightness(1.07);
+    background: var(--text-bright);
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(4px) scale(0.99);
+    }
   }
 
   @media (max-width: 760px) {
@@ -784,7 +816,7 @@
 
     .kind-panel {
       border-right: 0;
-      border-bottom: 1px solid var(--border, #303040);
+      border-bottom: 1px solid var(--border);
       padding: 12px;
     }
 

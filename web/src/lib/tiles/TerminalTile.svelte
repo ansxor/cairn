@@ -5,6 +5,7 @@
   import '@xterm/xterm/css/xterm.css'
   import { untrack } from 'svelte'
   import type { Tile } from '../../../../packages/shared'
+  import { TERMINAL_THEME } from '../design/palette'
   import { onAgent, sendAgent } from '../store'
 
   interface Props {
@@ -18,30 +19,6 @@
   interface ActiveTerminal {
     setHot(hot: boolean): void
     resize(): void
-  }
-
-  const TERMINAL_THEME = {
-    background: '#101018',
-    foreground: '#e8e8f0',
-    cursor: '#78e0c0',
-    cursorAccent: '#101018',
-    selectionBackground: '#36504a',
-    black: '#101018',
-    red: '#ff8a8a',
-    green: '#78e0c0',
-    yellow: '#f0dc8a',
-    blue: '#9cc8ff',
-    magenta: '#ff9fd0',
-    cyan: '#78e0c0',
-    white: '#e8e8f0',
-    brightBlack: '#9898a8',
-    brightRed: '#ffadad',
-    brightGreen: '#96f0d2',
-    brightYellow: '#ffe9a8',
-    brightBlue: '#b7d8ff',
-    brightMagenta: '#ffb8df',
-    brightCyan: '#96f0d2',
-    brightWhite: '#ffffff',
   }
 
   let host = $state<HTMLDivElement | null>(null)
@@ -62,9 +39,10 @@
     const pending: string[] = []
 
     const term = new Terminal({
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+      fontFamily: '"JetBrains Mono", "Iosevka Term", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
       fontSize: 12.5,
-      lineHeight: 1.25,
+      lineHeight: 1.3,
+      letterSpacing: 0,
       cursorBlink: false,
       cursorStyle: 'bar',
       scrollback: 5000,
@@ -252,7 +230,10 @@
 <div class="terminal-tile {focused ? 'is-focused' : ''}">
   <div class="terminal-host" bind:this={host} role="group" aria-label={tile.target_ref ? `Terminal session ${tile.target_ref}` : 'Terminal'}></div>
   {#if !tile.target_ref}
-    <div class="terminal-empty">No terminal session attached.</div>
+    <div class="terminal-empty">
+      <span class="terminal-prompt" aria-hidden="true">$</span>
+      <span>No terminal session attached</span>
+    </div>
   {/if}
 </div>
 
@@ -265,7 +246,7 @@
     min-height: 0;
     display: flex;
     overflow: hidden;
-    background: #101018;
+    background: var(--bg);
   }
 
   .terminal-host {
@@ -273,20 +254,24 @@
     min-width: 0;
     min-height: 0;
     height: 100%;
-    padding: 6px 4px 4px 8px;
+    padding: 8px 4px 4px 10px;
     overflow: hidden;
+  }
+
+  .terminal-tile.is-focused .terminal-host {
+    padding: 20px 12px 12px 24px;
   }
 
   .terminal-host :global(.xterm) {
     height: 100%;
     width: 100%;
-    background: #101018;
+    background: var(--bg);
   }
 
   .terminal-host :global(.xterm-viewport) {
-    background-color: #101018 !important;
+    background-color: var(--bg) !important;
     scrollbar-width: thin;
-    scrollbar-color: #3a3a50 transparent;
+    scrollbar-color: var(--border-strong) transparent;
   }
 
   .terminal-host :global(.xterm-screen canvas) {
@@ -304,7 +289,14 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #9898a8;
+    gap: 8px;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: var(--fs-sm);
     pointer-events: none;
+  }
+
+  .terminal-prompt {
+    color: var(--accent);
   }
 </style>

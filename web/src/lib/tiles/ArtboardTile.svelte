@@ -767,7 +767,7 @@
   .icon {
     width: 14px;
     height: 14px;
-    color: var(--accent);
+    color: var(--text-2);
     flex: none;
   }
 
@@ -809,7 +809,7 @@
   }
 
   .status-text.saved {
-    color: var(--accent);
+    color: var(--ok);
   }
 
   .btn {
@@ -826,8 +826,8 @@
   }
 
   .btn:hover:not(:disabled) {
-    border-color: #4a4a64;
-    background: #2a2a3a;
+    border-color: var(--border-strong);
+    background: var(--surface-3);
   }
 
   .btn:focus-visible,
@@ -836,7 +836,7 @@
   .resize-handle:focus-visible,
   input:focus-visible,
   .stage-scroll:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 1.5px solid var(--accent);
     outline-offset: 1px;
   }
 
@@ -846,16 +846,16 @@
   }
 
   .btn.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #06251e;
+    background: var(--text);
+    border-color: var(--text);
+    color: var(--bg);
     font-weight: 650;
   }
 
   .btn.danger {
     color: var(--danger);
-    border-color: rgba(255, 138, 138, 0.4);
-    background: rgba(255, 138, 138, 0.08);
+    border-color: color-mix(in oklab, var(--danger) 40%, transparent);
+    background: color-mix(in oklab, var(--danger) 8%, transparent);
   }
 
   .btn.subtle,
@@ -865,8 +865,8 @@
 
   .btn.subtler {
     padding: 2px 8px;
-    border-color: rgba(255, 138, 138, 0.35);
-    color: #ffd0d0;
+    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
+    color: var(--danger);
   }
 
   .banner {
@@ -881,9 +881,9 @@
   }
 
   .banner.error {
-    color: #ffc4c4;
-    background: #2a1a1e;
-    border-color: rgba(255, 138, 138, 0.35);
+    color: var(--danger);
+    background: var(--danger-soft);
+    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
   }
 
   .stage-scroll {
@@ -892,10 +892,10 @@
     min-height: 0;
     overflow: auto;
     background:
-      radial-gradient(circle at 1px 1px, #242434 1px, transparent 0) 0 0 / 22px 22px,
+      radial-gradient(circle at 1px 1px, var(--border) 1px, transparent 0) 0 0 / 22px 22px,
       var(--bg);
     scrollbar-width: thin;
-    scrollbar-color: #3a3a50 transparent;
+    scrollbar-color: var(--border-strong) transparent;
   }
 
   .stage {
@@ -947,7 +947,7 @@
     pointer-events: none;
     user-select: none;
     display: block;
-    background: #0d0d14;
+    background: var(--surface-sunken);
   }
 
   .missing-art {
@@ -964,8 +964,8 @@
     bottom: 0;
     padding: 3px 7px;
     font-size: 11px;
-    color: #f0f0f8;
-    background: linear-gradient(transparent, rgba(10, 10, 16, 0.86));
+    color: var(--text);
+    background: linear-gradient(transparent, var(--scrim));
     text-align: left;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -980,8 +980,8 @@
     width: 17px;
     height: 17px;
     border-radius: 50%;
-    background: var(--accent);
-    color: #06251e;
+    background: var(--text-2);
+    color: var(--on-accent);
     font-size: 10px;
     font-weight: 800;
     display: flex;
@@ -1031,7 +1031,7 @@
     inset: 8px;
     border: 2px dashed var(--accent);
     border-radius: 10px;
-    background: rgba(16, 16, 24, 0.78);
+    background: var(--surface-sunken);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1044,7 +1044,7 @@
   .compare-overlay {
     position: absolute;
     inset: 0;
-    background: rgba(16, 16, 24, 0.96);
+    background: var(--surface-sunken);
     z-index: 4;
     display: flex;
     flex-direction: column;
@@ -1100,7 +1100,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #0d0d14;
+    background: var(--surface-sunken);
     border-radius: 5px;
     overflow: hidden;
   }
@@ -1174,10 +1174,10 @@
     display: inline-flex;
     align-items: center;
     padding: 3px 7px;
-    border: 1px solid #3b3b4f;
+    border: 1px solid var(--border);
     border-radius: 4px;
-    background: #20202c;
-    color: var(--accent);
+    background: var(--surface-2);
+    color: var(--text-2);
     font: inherit;
     font-size: 11px;
     cursor: pointer;
@@ -1188,8 +1188,8 @@
   }
 
   .ref-chip:hover {
-    border-color: var(--accent);
-    background: #263a3a;
+    border-color: var(--border-strong);
+    background: var(--hover);
   }
 
   .state-center {
@@ -1205,7 +1205,7 @@
   }
 
   .state-center.error {
-    color: #ffc4c4;
+    color: var(--danger);
   }
 
   .state-center p {

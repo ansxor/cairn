@@ -20,64 +20,49 @@
   }
 
   .ref-chip {
+    --chip: var(--text-2);
     display: inline-flex;
     align-items: center;
     margin: 0 1px;
     padding: 0 5px;
-    border: 1px solid #3b3b4f;
-    border-radius: 4px;
-    background: #20202c;
-    color: #78e0c0;
+    border: 1px solid var(--border);
+    border-radius: var(--r-xs);
+    background: var(--surface-sunken);
+    color: var(--chip);
     font: inherit;
-    font-size: 0.92em;
-    line-height: 1.45;
+    font-family: var(--mono);
+    font-size: 0.88em;
+    line-height: 1.5;
     cursor: pointer;
     vertical-align: baseline;
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      background var(--dur-fast) var(--ease-out);
   }
 
   .ref-chip:hover {
-    border-color: #78e0c0;
-    background: #263a3a;
+    border-color: color-mix(in oklab, var(--chip) 45%, transparent);
+    background: color-mix(in oklab, var(--chip) 9%, transparent);
   }
 
   .ref-chip:focus-visible {
-    outline: 2px solid #78e0c0;
+    outline: 1.5px solid var(--accent);
     outline-offset: 1px;
   }
 
   .ref-page {
-    color: #9cc8ff;
-  }
-
-  .ref-page:hover {
-    border-color: #9cc8ff;
-    background: #23303e;
+    --chip: color-mix(in oklab, var(--info) 80%, var(--text));
   }
 
   .ref-workstream {
-    color: #ffc27a;
-  }
-
-  .ref-workstream:hover {
-    border-color: #ffc27a;
-    background: #3a3024;
+    --chip: color-mix(in oklab, var(--warn) 80%, var(--text));
   }
 
   .ref-asset {
-    color: #ff9fd0;
-  }
-
-  .ref-asset:hover {
-    border-color: #ff9fd0;
-    background: #3a2634;
+    --chip: color-mix(in oklab, var(--accent) 75%, var(--text));
   }
 
   .ref-commit {
-    color: #f0dc8a;
-  }
-
-  .ref-commit:hover {
-    border-color: #f0dc8a;
-    background: #343024;
+    --chip: var(--muted);
   }
 </style>

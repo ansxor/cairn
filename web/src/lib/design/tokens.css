@@ -1,0 +1,185 @@
+/*
+  Cairn design tokens — dark-first, monochrome, one accent.
+
+  Surfaces step up in ~3% lightness from the canvas. Text has four levels.
+  Pink (--accent) marks exactly one thing at a time: the selected tile, the
+  keyboard focus ring, the active palette row, the primary action. Status hues
+  are desaturated so a canvas of twenty tiles still reads as calm.
+*/
+
+:root {
+  color-scheme: dark;
+
+  --bg: #0a0a0c;
+  --surface-sunken: #0d0d10;
+  --surface: #111114;
+  --surface-raised: #141418;
+  --surface-2: #17171b;
+  --surface-3: #1d1d22;
+  --scrim: rgb(4 4 6 / 0.66);
+
+  --border-faint: #19191e;
+  --border: #232329;
+  --border-strong: #33333b;
+
+  --text: #e6e6eb;
+  --text-bright: #ffffff;
+  --text-2: #b6b6bf;
+  --muted: #84848f;
+  --faint: #55555e;
+
+  --accent: #ec4899;
+  --accent-hover: #f163ab;
+  --accent-soft: color-mix(in oklab, var(--accent) 13%, transparent);
+  --accent-line: color-mix(in oklab, var(--accent) 48%, transparent);
+  --on-accent: #16040d;
+
+  --ok: #5fcf97;
+  --warn: #e3b25e;
+  --danger: #ef6b7b;
+  --info: #82a9eb;
+  --ok-soft: color-mix(in oklab, var(--ok) 12%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warn) 12%, transparent);
+  --danger-soft: color-mix(in oklab, var(--danger) 12%, transparent);
+  --info-soft: color-mix(in oklab, var(--info) 12%, transparent);
+
+  --hover: rgb(255 255 255 / 0.045);
+  --active: rgb(255 255 255 / 0.08);
+
+  --sans: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: 'JetBrains Mono', 'Iosevka Term', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --fs-2xs: 10px;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-xl: 14px;
+  --r-pill: 999px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-fast: 90ms;
+  --dur: 150ms;
+  --dur-slow: 240ms;
+
+  --shadow-tile: 0 1px 0 rgb(255 255 255 / 0.025) inset, 0 14px 34px -18px rgb(0 0 0 / 0.95);
+  --shadow-lift: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 26px 60px -22px rgb(0 0 0 / 0.95);
+  --shadow-pop: 0 28px 80px -24px rgb(0 0 0 / 0.9), 0 0 0 1px var(--border);
+
+  --z-chrome: 50;
+  --z-focus: 1000;
+  --z-focus-chrome: 1200;
+  --z-overlay: 1500;
+  --z-toast: 1700;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: var(--fs-md);
+  font-feature-settings: 'cv11', 'ss01', 'tnum' 0;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border);
+  border-bottom-color: var(--border-strong);
+  background: var(--surface-sunken);
+  color: var(--muted);
+  text-align: center;
+  white-space: nowrap;
+}
+
+:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--accent) 32%, transparent);
+  color: var(--text);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: var(--r-pill);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur: 0ms;
+    --dur-slow: 0ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

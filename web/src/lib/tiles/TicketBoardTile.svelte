@@ -732,7 +732,7 @@
   .icon {
     width: 14px;
     height: 14px;
-    color: var(--accent);
+    color: var(--text-2);
     flex: none;
   }
 
@@ -777,8 +777,8 @@
   }
 
   .btn:hover:not(:disabled) {
-    border-color: #4a4a64;
-    background: #2a2a3a;
+    border-color: var(--border-strong);
+    background: var(--surface-3);
   }
 
   .btn:focus-visible,
@@ -788,7 +788,7 @@
   input:focus-visible,
   select:focus-visible,
   textarea:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 1.5px solid var(--accent);
     outline-offset: 1px;
   }
 
@@ -798,22 +798,22 @@
   }
 
   .btn.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #06251e;
+    background: var(--text);
+    border-color: var(--text);
+    color: var(--bg);
     font-weight: 650;
   }
 
   .btn.primary:hover:not(:disabled) {
-    background: #8debd0;
-    border-color: #8debd0;
+    background: var(--text-bright);
+    border-color: var(--text-bright);
   }
 
   .btn.subtler {
     background: transparent;
     padding: 2px 8px;
-    border-color: rgba(255, 138, 138, 0.35);
-    color: #ffd0d0;
+    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
+    color: var(--danger);
   }
 
   .banner {
@@ -828,9 +828,9 @@
   }
 
   .banner.error {
-    color: #ffc4c4;
-    background: #2a1a1e;
-    border-color: rgba(255, 138, 138, 0.35);
+    color: var(--danger);
+    background: var(--danger-soft);
+    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
   }
 
   .board-body {
@@ -867,7 +867,7 @@
   .form-title {
     font-size: 12px;
     font-weight: 650;
-    color: var(--accent);
+    color: var(--text-2);
   }
 
   .form-grid {
@@ -926,9 +926,9 @@
 
   .form-error {
     font-size: 12px;
-    color: #ffc4c4;
-    background: #2a1a1e;
-    border: 1px solid rgba(255, 138, 138, 0.35);
+    color: var(--danger);
+    background: var(--danger-soft);
+    border: 1px solid color-mix(in oklab, var(--danger) 35%, transparent);
     border-radius: 5px;
     padding: 5px 8px;
   }
@@ -949,7 +949,7 @@
     overflow-y: hidden;
     padding-bottom: 2px;
     scrollbar-width: thin;
-    scrollbar-color: #3a3a50 transparent;
+    scrollbar-color: var(--border-strong) transparent;
   }
 
   .column {
@@ -960,7 +960,7 @@
     flex-direction: column;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: rgba(16, 16, 24, 0.55);
+    background: var(--surface-sunken);
     overflow: hidden;
   }
 
@@ -1001,12 +1001,12 @@
     flex-direction: column;
     gap: 6px;
     scrollbar-width: thin;
-    scrollbar-color: #3a3a50 transparent;
+    scrollbar-color: var(--border-strong) transparent;
   }
 
   .col-empty {
     font-size: 11px;
-    color: #67677c;
+    color: var(--faint);
     text-align: center;
     padding: 8px 0;
   }
@@ -1024,13 +1024,13 @@
   }
 
   .ticket-card:hover {
-    border-color: #4a4a64;
-    background: #22222f;
+    border-color: var(--border-strong);
+    background: var(--surface-3);
   }
 
   .ticket-card.active {
     border-color: var(--accent);
-    box-shadow: 0 0 0 1px rgba(120, 224, 192, 0.35);
+    box-shadow: 0 0 0 1px color-mix(in oklab, var(--accent) 35%, transparent);
   }
 
   .card-top {
@@ -1043,7 +1043,7 @@
   .ticket-id {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 11px;
-    color: var(--accent);
+    color: var(--text-2);
     font-weight: 650;
     flex: none;
   }
@@ -1060,21 +1060,21 @@
   }
 
   .prio-0 {
-    color: #ffadad;
-    border-color: rgba(255, 138, 138, 0.5);
-    background: rgba(255, 138, 138, 0.12);
+    color: var(--danger);
+    border-color: color-mix(in oklab, var(--danger) 50%, transparent);
+    background: color-mix(in oklab, var(--danger) 12%, transparent);
   }
 
   .prio-1 {
-    color: #ffd479;
-    border-color: rgba(255, 212, 121, 0.45);
-    background: rgba(255, 212, 121, 0.1);
+    color: var(--warn);
+    border-color: color-mix(in oklab, var(--warn) 45%, transparent);
+    background: color-mix(in oklab, var(--warn) 10%, transparent);
   }
 
   .prio-2 {
-    color: var(--accent);
-    border-color: rgba(120, 224, 192, 0.35);
-    background: rgba(120, 224, 192, 0.08);
+    color: var(--text-2);
+    border-color: color-mix(in oklab, var(--text-2) 35%, transparent);
+    background: color-mix(in oklab, var(--text-2) 8%, transparent);
   }
 
   .prio-3 {
@@ -1096,9 +1096,9 @@
 
   .label-chip {
     font-size: 10px;
-    color: #c8c8dc;
-    background: #242432;
-    border: 1px solid #34344a;
+    color: var(--text-2);
+    background: var(--surface-3);
+    border: 1px solid var(--border);
     border-radius: 4px;
     padding: 0 5px;
     line-height: 1.5;
@@ -1124,17 +1124,17 @@
     font: inherit;
     font-size: 10.5px;
     padding: 0 5px;
-    border: 1px solid #3b3b4f;
+    border: 1px solid var(--border);
     border-radius: 4px;
-    background: #20202c;
-    color: var(--accent);
+    background: var(--surface-2);
+    color: var(--text-2);
     cursor: pointer;
     line-height: 1.45;
   }
 
   .dep-chip:hover {
-    border-color: var(--accent);
-    background: #263a3a;
+    border-color: var(--border-strong);
+    background: var(--hover);
   }
 
   .card-foot {
@@ -1156,13 +1156,13 @@
   }
 
   .ready-badge.ready {
-    color: var(--accent);
-    border-color: rgba(120, 224, 192, 0.4);
+    color: var(--ok);
+    border-color: color-mix(in oklab, var(--ok) 40%, transparent);
   }
 
   .ready-badge.blocked {
     color: var(--warn);
-    border-color: rgba(255, 212, 121, 0.4);
+    border-color: color-mix(in oklab, var(--warn) 40%, transparent);
   }
 
   .claimed {
@@ -1193,7 +1193,7 @@
     flex-direction: column;
     gap: 10px;
     scrollbar-width: thin;
-    scrollbar-color: #3a3a50 transparent;
+    scrollbar-color: var(--border-strong) transparent;
   }
 
   .detail-head {
@@ -1242,7 +1242,7 @@
 
   .icon-btn:hover {
     color: var(--text);
-    border-color: #4a4a64;
+    border-color: var(--border-strong);
   }
 
   .icon-btn svg {
@@ -1271,24 +1271,24 @@
   }
 
   .status-open {
-    color: var(--accent);
-    border-color: rgba(120, 224, 192, 0.4);
+    color: var(--text-2);
+    border-color: color-mix(in oklab, var(--text-2) 40%, transparent);
   }
 
   .status-claimed {
     color: var(--info);
-    border-color: rgba(156, 200, 255, 0.4);
+    border-color: color-mix(in oklab, var(--info) 40%, transparent);
   }
 
   .status-review {
     color: var(--warn);
-    border-color: rgba(255, 212, 121, 0.4);
+    border-color: color-mix(in oklab, var(--warn) 40%, transparent);
   }
 
   .status-done {
-    color: #96f0d2;
-    border-color: rgba(120, 224, 192, 0.4);
-    background: rgba(120, 224, 192, 0.1);
+    color: var(--ok);
+    border-color: color-mix(in oklab, var(--ok) 40%, transparent);
+    background: color-mix(in oklab, var(--ok) 10%, transparent);
   }
 
   .status-dropped {
@@ -1371,7 +1371,7 @@
   }
 
   .status-text-open {
-    color: var(--accent);
+    color: var(--text-2);
   }
 
   .status-text-claimed {
@@ -1383,7 +1383,7 @@
   }
 
   .status-text-done {
-    color: #96f0d2;
+    color: var(--ok);
   }
 
   .dep-title {
@@ -1431,7 +1431,7 @@
 
   .comment-author {
     font-weight: 650;
-    color: var(--accent);
+    color: var(--text-2);
   }
 
   .comment-body {

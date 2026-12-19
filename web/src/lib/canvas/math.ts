@@ -14,7 +14,7 @@ export const MAX_ZOOM = 3
 export const GRID_SIZE = 20
 export const MIN_TILE_W = 260
 export const MIN_TILE_H = 160
-export const TILE_HEADER_H = 38
+export const TILE_HEADER_H = 34
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))

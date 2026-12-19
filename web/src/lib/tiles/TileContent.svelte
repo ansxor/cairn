@@ -18,7 +18,7 @@
   let { tile, focused, zoom }: Props = $props()
 </script>
 
-<div class="tile-content" data-kind={tile.kind} data-tile-id={tile.id}>
+<div class={['tile-content', focused && 'is-focused']} data-kind={tile.kind} data-tile-id={tile.id}>
   {#if tile.kind === 'agent'}
     <AgentTile {tile} {focused} {zoom} />
   {:else if tile.kind === 'terminal'}
@@ -44,18 +44,6 @@
 
 <style>
   .tile-content {
-    --bg: #101018;
-    --surface: #181820;
-    --surface-2: #1e1e28;
-    --surface-3: #242432;
-    --text: #e8e8f0;
-    --accent: #78e0c0;
-    --accent-soft: rgba(120, 224, 192, 0.14);
-    --muted: #9898a8;
-    --border: #303040;
-    --danger: #ff8a8a;
-    --warn: #ffd479;
-    --info: #9cc8ff;
     width: 100%;
     height: 100%;
     min-width: 0;
@@ -66,9 +54,9 @@
     box-sizing: border-box;
     background: var(--surface);
     color: var(--text);
-    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-    font-size: 13px;
-    line-height: 1.42;
+    font-family: var(--sans);
+    font-size: var(--fs-md);
+    line-height: 1.45;
     text-align: left;
     color-scheme: dark;
   }
@@ -77,6 +65,27 @@
   .tile-content *::before,
   .tile-content *::after {
     box-sizing: border-box;
+  }
+
+  /* On the canvas the frame titlebar already names the tile: inner heads become toolbars. */
+  .tile-content:not(.is-focused) :global(.tile-head) {
+    min-height: 34px;
+    padding-block: 4px;
+    background: transparent;
+    border-bottom-color: var(--border-faint);
+  }
+
+  .tile-content.is-focused :global(.tile-head) {
+    background: transparent;
+    border-bottom-color: var(--border-faint);
+  }
+
+  .tile-content:not(.is-focused) :global(.tile-head .title-wrap > .icon),
+  .tile-content:not(.is-focused) :global(.tile-head .page-title),
+  .tile-content:not(.is-focused) :global(.tile-head .tile-title),
+  .tile-content:not(.is-focused) :global(.tile-head .ws-name),
+  .tile-content:not(.is-focused) :global(.tile-head .agent-name) {
+    display: none;
   }
 
   .unknown-tile {
