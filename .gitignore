@@ -1,0 +1,10 @@
+node_modules/
+.cairn/
+.tear-failures/
+.tear/
+/dist/
+/web/dist/
+native/cairn-pty/target/
+*.node
+result
+result-*

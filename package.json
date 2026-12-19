@@ -1,0 +1,43 @@
+{
+  "name": "cairn",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "bun@1.5.0",
+  "engines": { "bun": ">=1.5.0" },
+  "bin": { "cairn": "packages/cli/index.ts" },
+  "scripts": {
+    "cairn": "bun packages/cli/index.ts",
+    "web": "vite build web",
+    "check": "bun check --no-script && svelte-check --tsconfig ./web/tsconfig.json",
+    "native": "cargo build --locked --release --manifest-path native/cairn-pty/Cargo.toml && cp native/cairn-pty/target/release/libcairn_pty.so native/cairn-pty/cairn-pty.node",
+    "bundle": "bun compile --no-script packages/cli/index.ts --asset=web/dist --outfile=dist/cairn",
+    "compile": "bun run native && bun run web && bun run bundle",
+    "smoke": "bun scripts/smoke.ts",
+    "test:tear": "tear test packages/core/*.tear.ts --runs 30 --seed 1775"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@xterm/addon-fit": "latest",
+    "@xterm/addon-webgl": "latest",
+    "@xterm/xterm": "latest",
+    "dompurify": "latest",
+    "highlight.js": "latest",
+    "marked": "latest",
+    "mermaid": "latest",
+    "psychoscript": "0.20.0",
+    "sanitize-html": "latest",
+    "svelte": "^5.46.4",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "0.4.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@types/bun": "^1.5.0",
+    "@types/sanitize-html": "latest",
+    "fast-check": "^4.0.0",
+    "svelte-check": "latest",
+    "typescript": "~6.0.0",
+    "vite": "^8.0.0"
+  }
+}
