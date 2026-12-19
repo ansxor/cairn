@@ -107,7 +107,7 @@ export const SpawnSchema = S.Struct({
   driver: DriverSchema, cmd: S.optional(S.String), role: S.optional(RoleSchema), prompt: S.optional(S.String),
   ticket_id: S.optional(id), backend: S.optional(BackendSchema), workstream_id: S.optional(S.NonEmptyString),
 })
-export type Spawn = typeof SpawnSchema.Type
+export type Spawn = Editable<typeof SpawnSchema.Type>
 export const AgentEventSchema = S.Union([
   S.Struct({ type: S.Literal('AssistantDelta'), text: S.String }),
   S.Struct({ type: S.Literal('ToolCall'), id: S.String, name: S.String, input: S.optional(S.String), output: S.optional(S.String), diff: S.optional(S.String), done: S.optional(S.Boolean) }),

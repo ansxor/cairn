@@ -32,11 +32,13 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 
 try {
   cli('init')
+  cli('ticket', 'create', 'Run the integration check', '--body', 'See [[plan]]')
+  cli('ticket', 'create', 'Blocked release', '--deps', '1')
+  cli('page', 'write', 'plan', 'Follow [[home]] and #1')
   const hub = new Hub(root)
   try {
-    const ready = hub.createTicket({ title: 'Run the integration check', body: 'See [[plan]]' })
-    hub.createTicket({ title: 'Blocked release', deps: [ready.id] })
-    hub.writePage({ slug: 'plan', body: `Follow [[home]] and #${ready.id}` })
+    const ready = hub.ticket(1)
+    assert.ok(ready)
     assert.ok(hub.backlinks(`#${ready.id}`).some(link => link.ref === '[[plan]]'))
     assert.ok(hub.backlinks('[[plan]]').some(link => link.ref === `#${ready.id}`))
     const sender = await connect('sender')

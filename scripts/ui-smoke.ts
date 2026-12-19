@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -7,7 +7,9 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { ClientEvent, ProjectState, ServerEvent, Workstream } from '../packages/shared'
 
 const binary = resolve(process.argv[2] ?? 'dist/cairn')
-const root = mkdtempSync(join(tmpdir(), 'cairn-ui-'))
+const workspace = mkdtempSync(join(tmpdir(), 'cairn-ui-'))
+const root = join(workspace, 'project')
+mkdirSync(root)
 const portProbe = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })
 const port = portProbe.port
 portProbe.stop()
@@ -93,5 +95,5 @@ async function main() {
 try {
   await main()
 } finally {
-  rmSync(root, { recursive: true, force: true })
+  rmSync(workspace, { recursive: true, force: true })
 }

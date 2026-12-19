@@ -43,6 +43,19 @@ Use a real open ticket number. A checkout needs a repository with a first commit
 
 `cairn mcp` speaks MCP over stdio. A workstream receives `CAIRN_ROOT`, `CAIRN_URL`, `CAIRN_WORKSTREAM_ID`, `CAIRN_TICKET_ID` and `CAIRN_ROLE`. Workers can coordinate via inbox and board messages; a director can manage workstreams and merge changes. These roles restrict the MCP tool surface, **not the operating system**. An agent runs as your user. Only run trusted commands and harnesses, keep the server on loopback and don't forward its port. Review project configuration before using a checkout from someone else.
 
+## Local automation
+
+Use `cairn hook register review ticket_change review.js` to install a trusted local script. While the UI is running, committed timeline events trigger matching hooks. For example:
+
+```js
+const ticket = await cairn.tickets.get(Number(event.payload.ref_id.slice(1)))
+if (ticket.status === "review") {
+  await cairn.pages.write({ slug: "review", body: `Review #${ticket.id}: ${ticket.title}` })
+}
+```
+
+`cairn hook list` shows registrations; `cairn hook remove review` removes a hook. `cairn hook fire review` invokes it manually with a null payload. Hooks have only Psychoscript's explicit `cairn` namespace, not host file, network or timer access. `await cairn.durable.waitFor("gate")` suspends execution; `cairn hook signal gate '"approved"'` supplies JSON and resumes it, including after a UI restart. Signals are named and persisted: use a distinct name for each independent gate. Event delivery is live, not a replay of changes made while the UI was stopped.
+
 ## Develop
 
 ```sh

@@ -63,7 +63,7 @@
         cargoLock.lockFile = ./native/cairn-pty/Cargo.lock;
         postInstall = ''mv "$out/lib/libcairn_pty.so" "$out/cairn-pty.node"'';
       };
-      buildTools = [ bun pkgs.nodejs pkgs.git ];
+      buildTools = [ bun pkgs.nodejs pkgs.git pkgs.jujutsu ];
       cairn = pkgs.stdenvNoCC.mkDerivation {
         pname = "cairn";
         version = "0.1.0";
@@ -97,7 +97,7 @@
       packages.${system} = { default = cairn; inherit cairn bun ovnfs pty deps tear; };
       checks.${system} = { inherit cairn; };
       devShells.${system}.default = pkgs.mkShell {
-        packages = buildTools ++ [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.jujutsu ovnfs tear ];
+        packages = buildTools ++ [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy ovnfs tear ];
         TEAR_BIN = "${tear}/bin/tear";
       };
       homeManagerModules.default = { lib, ... }: {
