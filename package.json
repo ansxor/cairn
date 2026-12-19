@@ -4,8 +4,12 @@
   "version": "0.1.0",
   "type": "module",
   "packageManager": "bun@1.5.0",
-  "engines": { "bun": ">=1.5.0" },
-  "bin": { "cairn": "packages/cli/index.ts" },
+  "engines": {
+    "bun": ">=1.5.0"
+  },
+  "bin": {
+    "cairn": "packages/cli/index.ts"
+  },
   "scripts": {
     "cairn": "bun packages/cli/index.ts",
     "web": "vite build web",
@@ -14,14 +18,18 @@
     "bundle": "bun compile --no-script packages/cli/index.ts --asset=web/dist --outfile=dist/cairn",
     "compile": "bun run native && bun run web && bun run bundle",
     "smoke": "bun scripts/smoke.ts",
+    "smoke:ui": "bun scripts/ui-smoke.ts",
     "test:tear": "tear test packages/core/*.tear.ts --runs 30 --seed 1775"
   },
   "dependencies": {
+    "@effect/platform-bun": "4.2.1",
+    "@effect/sql-sqlite-bun": "4.2.1",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@xterm/addon-fit": "latest",
     "@xterm/addon-webgl": "latest",
     "@xterm/xterm": "latest",
     "dompurify": "latest",
+    "effect": "4.2.1",
     "highlight.js": "latest",
     "marked": "latest",
     "mermaid": "latest",

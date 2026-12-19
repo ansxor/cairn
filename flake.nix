@@ -47,14 +47,21 @@
         installPhase = ''mv node_modules "$out"'';
         dontFixup = true;
         outputHashMode = "recursive";
-        outputHash = "sha256-Ix52oWeGjjhTz3f2Pc7dB+fg+gPOh40rQ+UJlBwBKkM=";
+        outputHash = "sha256-25rEO2ylvjrhZfUxjEdyPdwt6I1VoddaGN3F4oPT28I=";
+      };
+      tear = pkgs.stdenvNoCC.mkDerivation {
+        name = "tear-cli";
+        dontUnpack = true;
+        nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+        buildInputs = [ pkgs.stdenv.cc.cc.lib ];
+        installPhase = ''install -Dm755 ${deps}/@anomaly/tear-cli-linux-x64/bin/tear "$out/bin/tear"'';
       };
       pty = pkgs.rustPlatform.buildRustPackage {
         pname = "cairn-pty";
         version = "0.1.0";
         src = ./native/cairn-pty;
         cargoLock.lockFile = ./native/cairn-pty/Cargo.lock;
-        installPhase = ''install -Dm755 target/release/libcairn_pty.so "$out/cairn-pty.node"'';
+        postInstall = ''mv "$out/lib/libcairn_pty.so" "$out/cairn-pty.node"'';
       };
       buildTools = [ bun pkgs.nodejs pkgs.git ];
       cairn = pkgs.stdenvNoCC.mkDerivation {
@@ -62,6 +69,7 @@
         version = "0.1.0";
         src = ./.;
         nativeBuildInputs = buildTools;
+        TEAR_BIN = "${tear}/bin/tear";
         configurePhase = ''
           export HOME=$TMPDIR
           cp -r ${deps} node_modules
@@ -86,10 +94,11 @@
         meta.mainProgram = "cairn";
       };
     in {
-      packages.${system} = { default = cairn; inherit cairn bun ovnfs pty deps; };
+      packages.${system} = { default = cairn; inherit cairn bun ovnfs pty deps tear; };
       checks.${system} = { inherit cairn; };
       devShells.${system}.default = pkgs.mkShell {
-        packages = buildTools ++ [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.jujutsu ovnfs ];
+        packages = buildTools ++ [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.jujutsu ovnfs tear ];
+        TEAR_BIN = "${tear}/bin/tear";
       };
       homeManagerModules.default = { lib, ... }: {
         imports = [ ./nix/hm-module.nix ];

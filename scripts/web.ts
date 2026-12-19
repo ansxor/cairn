@@ -5,7 +5,7 @@ const dist = join(import.meta.dir, '../web/dist')
 
 export function webAsset(pathname: string): Response | undefined {
   const index = pathname === '/' || pathname === '/index.html'
-  if (!index && !/^/assets/[a-zA-Z0-9_.-]+$/.test(pathname)) return
+  if (!index && !/^\/assets\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(pathname)) return
   const file = join(dist, index ? 'index.html' : pathname)
   if (!existsSync(file)) return
   return new Response(Bun.file(file), {
