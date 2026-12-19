@@ -2,7 +2,7 @@ import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Context, Effect, Layer, Schema } from 'effect'
-import { PageInputSchema } from '../shared'
+import { PageInputSchema, TicketInputSchema, TicketPatchSchema } from '../shared'
 import { parseLinks } from '../wiki/links'
 import type {
   AgentMessage,
@@ -41,7 +41,8 @@ import { MIGRATIONS } from './schema'
 export * from './errors'
 
 const isPageInput = Schema.is(PageInputSchema)
-const TICKET_STATUSES: readonly TicketStatus[] = ['open', 'claimed', 'review', 'done', 'dropped']
+const isTicketInput = Schema.is(TicketInputSchema)
+const isTicketPatch = Schema.is(TicketPatchSchema)
 const MESSAGE_KINDS: readonly AgentMessage['kind'][] = ['msg', 'handoff', 'blocker', 'artifact']
 const TILE_KINDS: readonly TileKind[] = [
   'agent',
@@ -840,19 +841,12 @@ export class Hub {
   }
 
   createTicket(input: TicketInput, actor = 'human'): Ticket {
-    if (!input || typeof input !== 'object') {
-      throw new InvalidInput({ message: 'Ticket input is required', field: 'input' })
+    if (!isTicketInput(input)) {
+      throw new InvalidInput({ message: 'Invalid ticket: provide a title, priority 0–3 and valid dependency ids', field: 'input' })
     }
-    const title = requireString(input.title, 'title', false)
-    const body = input.body !== undefined ? requireString(input.body, 'body') : ''
-    const priority = input.priority !== undefined ? integerNumber(input.priority, 'priority') : 2
-    const acceptance = input.acceptance !== undefined ? requireString(input.acceptance, 'acceptance') : ''
-    const labels = input.labels !== undefined ? input.labels.map((label) => requireString(label, 'labels', false)) : []
-    const depsInput = input.deps ?? []
-    if (!Array.isArray(depsInput)) {
-      throw new InvalidInput({ message: 'deps must be an array of ticket ids', field: 'deps' })
-    }
-    const deps = Array.from(new Set(depsInput.map((dep) => integerNumber(dep, 'deps')))).sort((a, b) => a - b)
+    const { title, body = '', priority = 2, acceptance = '' } = input
+    const labels = input.labels?.map(label => requireString(label, 'labels', false)) ?? []
+    const deps = Array.from(new Set(input.deps)).sort((a, b) => a - b)
     const author = requireString(actor, 'actor', false)
     return this.tx(() => {
       const now = Date.now()
@@ -925,24 +919,24 @@ export class Hub {
   }
 
   readyTickets(): Ticket[] {
-    const all = this.tickets()
-    const statusById = new Map<number, TicketStatus>(all.map((ticket) => [ticket.id, ticket.status]))
-    return all
-      .filter((ticket) => {
-        if (ticket.status !== 'open') return false
-        return ticket.deps.every((dep) => {
-          const status = statusById.get(dep)
-          return status !== undefined && CLOSED_STATUSES.has(status)
-        })
-      })
-      .sort((a, b) => a.priority - b.priority || a.id - b.id)
+    return this.all<TicketRow & { deps_json: string }>(`
+      SELECT t.*, (SELECT json_group_array(depends_on ORDER BY depends_on)
+                   FROM ticket_deps WHERE ticket_id = t.id) AS deps_json
+      FROM tickets t
+      WHERE t.status = 'open' AND NOT EXISTS (
+        SELECT 1 FROM ticket_deps d JOIN tickets p ON d.depends_on = p.id
+        WHERE d.ticket_id = t.id AND p.status NOT IN ('done', 'dropped')
+      )
+      ORDER BY t.priority, t.id
+    `).map(row => this.toTicket(row, JSON.parse(row.deps_json)))
   }
 
   updateTicket(id: number, patch: TicketPatch, actor = 'human'): Ticket {
-    if (!patch || typeof patch !== 'object') {
-      throw new InvalidInput({ message: 'Ticket patch is required', field: 'patch' })
+    if (!isTicketPatch(patch)) {
+      throw new InvalidInput({ message: 'Invalid ticket update: check title, status and priority (0–3)', field: 'patch' })
     }
     const author = requireString(actor, 'actor', false)
+    if (patch.status === 'claimed' && Object.keys(patch).length === 1) return this.claimTicket(id, author)
     return this.tx(() => {
       const row = this.requireTicketRow(id)
       const now = Date.now()
@@ -962,8 +956,8 @@ export class Hub {
         changes.body = body
       }
       if (patch.status !== undefined) {
-        if (!TICKET_STATUSES.includes(patch.status)) {
-          throw new InvalidInput({ message: `Unknown ticket status: ${String(patch.status)}`, field: 'status' })
+        if (patch.status === 'claimed' && row.status !== 'claimed') {
+          throw new InvalidInput({ message: 'Claim the ticket separately before editing it', field: 'status' })
         }
         status = patch.status
         changes.status = status
@@ -986,7 +980,8 @@ export class Hub {
       }
       this.run(
         `UPDATE tickets
-         SET title = ?, body = ?, status = ?, priority = ?, labels_json = ?, acceptance = ?, updated_at = ?
+         SET title = ?, body = ?, status = ?, priority = ?, labels_json = ?, acceptance = ?, updated_at = ?,
+             claimed_by = ?, checkout_id = ?
          WHERE id = ?`,
         title,
         body,
@@ -995,6 +990,8 @@ export class Hub {
         labelsJson,
         acceptance,
         now,
+        status === 'open' ? null : row.claimed_by,
+        status === 'open' ? null : row.checkout_id,
         id,
       )
       this.reindexSource('ticket', String(id), `#${id}`, title, body)

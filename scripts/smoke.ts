@@ -59,13 +59,19 @@ try {
       assert.match(await call(sender, 'attach_asset', { path: 'proof.txt', caption: 'Proof' }), /art:\/\//)
       assert.equal(hub.assets().length, 1)
       assert.ok(hub.timeline().some(event => event.ref_id === '[[plan]]'))
+      cli('board', 'post', 'general', 'Ready to review #1')
+      assert.equal(hub.messages('#general').at(-1)?.body, 'Ready to review #1')
+      cli('export', 'snapshot')
+      const snapshot = await Bun.file(join(root, 'snapshot/index.json')).json()
+      assert.ok(snapshot.pages.some((page: { slug: string }) => page.slug === 'plan'))
+      assert.equal(snapshot.assets[0].id, hub.assets()[0].id)
     } finally {
       await sender.close()
     }
   } finally {
     hub.close()
   }
-  console.log('Cairn smoke passed: init, backlinks, DAG, scoped MCP, messages, asset and timeline')
+  console.log('Cairn smoke passed: init, backlinks, DAG, scoped MCP, messages, asset, timeline, board and export')
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

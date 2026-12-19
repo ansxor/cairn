@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import type { ClientEvent, ProjectState, ServerEvent, Workstream } from '../packages/shared'
+import type { ClientEvent, Diff, ProjectState, ServerEvent, Workstream } from '../packages/shared'
 
 const binary = resolve(process.argv[2] ?? 'dist/cairn')
 const workspace = mkdtempSync(join(tmpdir(), 'cairn-ui-'))
@@ -60,6 +60,36 @@ async function terminal() {
   }
 }
 
+async function omp() {
+  invoke([binary, 'ticket', 'create', 'Agent review'])
+  const launch = Bun.spawnSync([binary, 'spawn', '--driver', 'omp-rpc', '--ticket', '1', '--backend', 'git-worktree', '--json'], { cwd: root, env })
+  assert.equal(launch.exitCode, 0, launch.stderr.toString())
+  const ws: Workstream = JSON.parse(launch.stdout.toString())
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`)
+  const ready = Promise.withResolvers<void>()
+  const timeout = setTimeout(() => ready.reject(new Error('No OMP ready frame')), 15000)
+  socket.onmessage = ({ data }) => {
+    const frame = JSON.parse(String(data)) as ServerEvent
+    if (frame.type !== 'agent' || frame.id !== ws.id || frame.event.type !== 'StatusChange') return
+    if (frame.event.status === 'idle') ready.resolve()
+    if (frame.event.status === 'exited') ready.reject(new Error('OMP exited before ready'))
+  }
+  try {
+    await ready.promise
+    const state = await request<ProjectState>('/api/state')
+    assert.equal(state.tickets[0].claimed_by, ws.id)
+    assert.ok(state.canvas.tiles.some(tile => tile.kind === 'agent' && tile.target_ref === ws.id))
+    await Bun.write(join(ws.path, 'review.txt'), 'Review result')
+    const diff = await request<Diff>(`/api/workstreams/${ws.id}/diff`)
+    assert.ok(diff.files.some(file => file.path === 'review.txt'))
+    console.log('OMP RPC smoke passed: CLI spawn, ready frame, claim, agent tile, diff')
+  } finally {
+    clearTimeout(timeout)
+    socket.close()
+    await request(`/api/workstreams/${ws.id}/discard`, {})
+  }
+}
+
 async function main() {
   invoke(['git', 'init', '-q', '-b', 'main'])
   invoke(['git', 'fast-import', '--quiet'], 'commit refs/heads/main\ncommitter Builder <build@example.test> 1700000000 +0000\ndata 9\nSeed test\n\ndone\n')
@@ -86,6 +116,7 @@ async function main() {
       await client.close()
     }
     await terminal()
+    if (process.env.CAIRN_SMOKE_OMP === '1') await omp()
     console.log('Cairn UI smoke passed: embedded bundle, state, origin, HTTP MCP, sandbox, Git checkout, WebSocket PTY')
   } finally {
     ui.kill()

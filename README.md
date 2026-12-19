@@ -27,7 +27,10 @@ Pages, ticket descriptions and comments can refer to `[[design/audio]]`, `#14`, 
 Start the UI in one terminal. From another terminal in the same directory:
 
 ```sh
-cairn spawn --ticket 14 --driver omp-rpc
+cairn page write plan 'Read [[home]] and check #1.'
+cairn ticket create 'Review the plan' --body 'See [[plan]]'
+cairn ticket ready
+cairn spawn --ticket 1 --driver omp-rpc
 cairn spawn --driver acp --cmd codex-acp
 cairn spawn --driver pty --cmd bash
 ```
@@ -73,7 +76,9 @@ bun run smoke:ui
 nix flake check
 ```
 
-For source development use `bun run cairn ui` after building the addon and web app. `bun compile` rebuilds both and writes `dist/cairn`. The Nix build uses the same lockfile, compiles the Rust addon with Cargo.lock and embeds both into the AOT executable. The npm dependency derivation is fixed-output; after changing dependencies, update `outputHash` in `flake.nix` from `nix hash path node_modules` on a clean Linux x86-64 install. The Nix shell provides a patched `TEAR_BIN` so the upstream Linux build runs without a system ELF loader.
+For source development use `bun run cairn ui` after building the addon and web app. `bun compile` rebuilds both and writes `dist/cairn`. To also test a real OMP RPC launch, run `CAIRN_SMOKE_OMP=1 bun run smoke:ui` with `omp` on PATH. This checks readiness, claiming, canvas placement and diff visibility without submitting a prompt.
+
+The Nix build uses the same lockfile, compiles the Rust addon with Cargo.lock and embeds both into the AOT executable. The npm dependency derivation is fixed-output; after changing dependencies, update `outputHash` in `flake.nix` from `nix hash path node_modules` on a clean Linux x86-64 install. The Nix shell provides a patched `TEAR_BIN` so the upstream Linux build runs without a system ELF loader.
 
 ## Decisions
 

@@ -1,20 +1,19 @@
 import { rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import path from "node:path";
 import { Effect } from "effect";
 import type {
-  Backend,
-  CheckResult,
-  Diff,
-  Workstream,
+    Backend,
+    CheckResult,
+    Diff,
+    Workstream,
 } from "../shared";
 import {
-  checkoutPath,
-  ensureParentDir,
-  failResult,
-  okResult,
-  resolveRoot,
-  sanitizeBranchPart,
+    checkoutPath,
+    ensureParentDir,
+    failResult,
+    okResult,
+    resolveRoot,
+    sanitizeBranchPart,
 } from "./common";
 import { commandFailure, fsFailure, VcsCommandError } from "./errors";
 import { parseUnifiedPatch } from "./patch";

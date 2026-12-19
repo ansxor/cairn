@@ -114,6 +114,17 @@ describe('Hub fresh init and schema', () => {
   })
 })
 
+test('status edits cannot bypass blockers, and reopening releases the previous checkout', () => {
+  const hub = openHub()
+  const blocker = hub.createTicket({ title: 'First' })
+  const task = hub.createTicket({ title: 'Next', deps: [blocker.id] })
+  expect(() => hub.updateTicket(task.id, { status: 'claimed' }, 'second')).toThrow(TicketNotReady)
+  hub.updateTicket(blocker.id, { status: 'done' })
+  hub.claimTicket(task.id, 'first', 'ws-1')
+  expect(hub.updateTicket(task.id, { status: 'open' })).toMatchObject({ claimed_by: null, checkout_id: null })
+  expect(hub.claimTicket(task.id, 'second').claimed_by).toBe('second')
+})
+
 describe('pages and revisions', () => {
   test('writePage bumps revisions monotonically and preserves bodies', () => {
     const hub = openHub()

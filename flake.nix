@@ -74,6 +74,7 @@
           export HOME=$TMPDIR
           cp -r ${deps} node_modules
           chmod -R u+w node_modules
+          patchShebangs node_modules
           cp ${pty}/cairn-pty.node native/cairn-pty/
         '';
         buildPhase = ''
@@ -88,6 +89,7 @@
           bun run test:tear
           dist/cairn --help
           bun run smoke
+          bun run smoke:ui
         '';
         installPhase = ''install -Dm755 dist/cairn "$out/bin/cairn"'';
         dontFixup = true;

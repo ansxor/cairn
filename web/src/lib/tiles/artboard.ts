@@ -93,8 +93,8 @@ function toMutable(doc: DecodedArtboard): ArtboardDoc {
 function normalizeCandidate(candidate: unknown, index: number): ArtItem | null {
   if (!isRecord(candidate)) return null
   let assetId = pickString(candidate['asset_id']) ?? pickString(candidate['assetId']) ?? pickString(candidate['asset'])
-  let ref = pickString(candidate['ref'])
-  let src = pickString(candidate['src']) ?? pickString(candidate['url'])
+  const ref = pickString(candidate['ref'])
+  const src = pickString(candidate['src']) ?? pickString(candidate['url'])
   const x = pickNumber(candidate['x'])
   const y = pickNumber(candidate['y'])
   const w = pickNumber(candidate['w']) ?? pickNumber(candidate['width'])
