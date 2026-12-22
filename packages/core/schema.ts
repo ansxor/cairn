@@ -1,6 +1,10 @@
+import type { Database } from 'bun:sqlite'
+import type { Asset } from '../shared'
+
 export interface Migration {
   version: number
   sql: string
+  backfill?: (db: Database) => void
 }
 
 const coreTables = `
@@ -226,7 +230,101 @@ CREATE TRIGGER timeline_search_ad AFTER DELETE ON timeline_events WHEN old.kind 
 END;
 `
 
+const canvasGroups = `
+CREATE TABLE canvas_groups (
+  id            TEXT PRIMARY KEY,
+  canvas_id     TEXT NOT NULL REFERENCES canvases(id) ON DELETE CASCADE,
+  title         TEXT NOT NULL,
+  color         TEXT NOT NULL DEFAULT 'accent',
+  x             REAL NOT NULL,
+  y             REAL NOT NULL,
+  w             REAL NOT NULL,
+  h             REAL NOT NULL
+);
+
+CREATE INDEX idx_canvas_groups_canvas ON canvas_groups(canvas_id);
+`
+
+const indexArtifact = `
+  INSERT INTO search_fts(kind, ref, title, body)
+  SELECT 'artifact', 'art://' || id, new.name, mime || ' art://' || id || ' ' || new.excerpt
+  FROM assets WHERE id = new.asset_id;
+`
+
+const artifacts = `
+CREATE TABLE artifacts (
+  id          TEXT PRIMARY KEY,
+  parent_id   TEXT REFERENCES artifacts(id),
+  name        TEXT NOT NULL COLLATE NOCASE,
+  asset_id    TEXT REFERENCES assets(id) ON DELETE CASCADE CHECK (asset_id = id),
+  created_at  INTEGER NOT NULL,
+  excerpt     TEXT NOT NULL DEFAULT '',
+  UNIQUE(parent_id, name)
+);
+
+CREATE UNIQUE INDEX idx_artifacts_root ON artifacts(name) WHERE parent_id IS NULL;
+
+CREATE TRIGGER artifacts_search_ai AFTER INSERT ON artifacts WHEN new.asset_id IS NOT NULL BEGIN
+  ${indexArtifact}
+END;
+
+CREATE TRIGGER artifacts_search_au AFTER UPDATE OF name, excerpt ON artifacts WHEN new.asset_id IS NOT NULL BEGIN
+  DELETE FROM search_fts WHERE kind = 'artifact' AND ref = 'art://' || old.id;
+  ${indexArtifact}
+END;
+
+CREATE TRIGGER artifacts_search_ad AFTER DELETE ON artifacts WHEN old.asset_id IS NOT NULL BEGIN
+  DELETE FROM search_fts WHERE kind = 'artifact' AND ref = 'art://' || old.id;
+END;
+
+CREATE TRIGGER assets_artifact_au AFTER UPDATE ON assets
+WHEN old.sha256 != new.sha256 OR old.mime != new.mime BEGIN
+  UPDATE artifacts SET excerpt = CASE WHEN old.sha256 = new.sha256 THEN excerpt ELSE '' END
+  WHERE id = new.id;
+END;
+`
+
+type CatalogAsset = Pick<Asset, 'id' | 'filename' | 'created_at'>
+
+export function catalogAsset(db: Database, asset: CatalogAsset): void {
+  const leaf = asset.filename.split(/[\\/]/).pop()!.replace(/\p{Cc}/gu, '_').trim()
+  const base = !leaf || leaf === '.' || leaf === '..' ? 'Untitled' : leaf
+  const dot = base.lastIndexOf('.')
+  const stem = dot > 0 ? base.slice(0, dot) : base
+  const ext = dot > 0 ? base.slice(dot) : ''
+  const taken = db.query('SELECT 1 FROM artifacts WHERE parent_id IS NULL AND name = ?')
+  let name = base
+  for (let n = 2; taken.get(name); n++) name = `${stem} (${n})${ext}`
+  db.query('INSERT INTO artifacts(id, name, asset_id, created_at) VALUES(?, ?, ?, ?)')
+    .run(asset.id, name, asset.id, asset.created_at)
+}
+
+function backfillArtifacts(db: Database): void {
+  const assets = db.query<CatalogAsset, []>('SELECT id, filename, created_at FROM assets ORDER BY created_at, id')
+  for (const asset of assets.iterate()) catalogAsset(db, asset)
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, sql: coreTables },
   { version: 2, sql: searchAndBacklinks },
+  { version: 3, sql: canvasGroups },
+  { version: 4, sql: artifacts, backfill: backfillArtifacts },
+  { version: 5, sql: `
+    ALTER TABLE assets ADD COLUMN transcript INTEGER NOT NULL DEFAULT 0 CHECK (transcript IN (0, 1));
+    DROP TRIGGER assets_artifact_au;
+    CREATE TRIGGER assets_artifact_au AFTER UPDATE OF sha256, mime ON assets
+    WHEN new.transcript = 0 AND (old.sha256 != new.sha256 OR old.mime != new.mime) BEGIN
+      UPDATE artifacts SET excerpt = CASE WHEN old.sha256 = new.sha256 THEN excerpt ELSE '' END
+      WHERE id = new.id;
+    END;
+  ` },
+  { version: 6, sql: `
+    CREATE TABLE agent_sessions (
+      workstream_id TEXT PRIMARY KEY REFERENCES workstreams(id) ON DELETE CASCADE,
+      driver TEXT NOT NULL,
+      role TEXT NOT NULL,
+      session_id TEXT,
+      transcript_id TEXT NOT NULL
+    );
+  ` },
 ]

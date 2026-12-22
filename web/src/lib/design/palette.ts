@@ -1,67 +1,103 @@
-import type { ITheme } from '@xterm/xterm'
+import type { GhosttyTheme } from '../ghostty/core'
 
-/** Literal mirrors of tokens.css for renderers that cannot read CSS variables (xterm WebGL, Mermaid). */
-export const PALETTE = {
-  bg: '#0a0a0c',
-  sunken: '#0d0d10',
-  surface: '#111114',
-  surface2: '#17171b',
-  surface3: '#1d1d22',
-  border: '#232329',
-  borderStrong: '#33333b',
-  text: '#e6e6eb',
-  text2: '#b6b6bf',
-  muted: '#84848f',
-  faint: '#55555e',
-  accent: '#ec4899',
-  ok: '#5fcf97',
-  warn: '#e3b25e',
-  danger: '#ef6b7b',
-  info: '#82a9eb',
-} as const
+export type ThemeMode = 'dark' | 'light'
 
-export const TERMINAL_THEME: ITheme = {
-  background: PALETTE.bg,
-  foreground: PALETTE.text,
-  cursor: PALETTE.accent,
-  cursorAccent: PALETTE.bg,
-  selectionBackground: '#4a1f36',
-  selectionInactiveBackground: '#2a1c24',
-  scrollbarSliderBackground: 'rgba(255, 255, 255, 0.08)',
-  scrollbarSliderHoverBackground: 'rgba(255, 255, 255, 0.14)',
-  scrollbarSliderActiveBackground: 'rgba(255, 255, 255, 0.2)',
-  black: '#1d1d22',
-  red: PALETTE.danger,
-  green: PALETTE.ok,
-  yellow: PALETTE.warn,
-  blue: PALETTE.info,
-  magenta: '#d98ad0',
-  cyan: '#6fc7c9',
-  white: PALETTE.text2,
-  brightBlack: PALETTE.faint,
-  brightRed: '#f78e9b',
-  brightGreen: '#86dfb2',
-  brightYellow: '#efca86',
-  brightBlue: '#a6c3f2',
-  brightMagenta: '#e9a9e2',
-  brightCyan: '#97dcdd',
-  brightWhite: '#f4f4f7',
+interface ThemeTokens {
+  bg: string
+  surface: string
+  surface2: string
+  surface3: string
+  border: string
+  borderStrong: string
+  text: string
+  text2: string
+  muted: string
+  faint: string
+  accent: string
+  ok: string
+  warn: string
+  danger: string
+  info: string
 }
 
-export const MERMAID_THEME_VARIABLES = {
-  darkMode: true,
-  background: PALETTE.surface,
-  fontFamily: 'Inter Variable, Inter, system-ui, sans-serif',
-  primaryColor: PALETTE.surface3,
-  primaryTextColor: PALETTE.text,
-  primaryBorderColor: PALETTE.borderStrong,
-  lineColor: PALETTE.muted,
-  secondaryColor: PALETTE.surface2,
-  tertiaryColor: PALETTE.bg,
-  textColor: PALETTE.text,
-  mainBkg: PALETTE.surface2,
-  nodeBorder: PALETTE.borderStrong,
-  clusterBkg: PALETTE.surface,
-  clusterBorder: PALETTE.border,
-  edgeLabelBackground: PALETTE.bg,
-} as const
+const tokenCache: Partial<Record<ThemeMode, ThemeTokens>> = {}
+
+function currentThemeMode(): ThemeMode {
+  return typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light'
+    ? 'light'
+    : 'dark'
+}
+
+function readThemeTokens(mode: ThemeMode = currentThemeMode()) {
+  const cached = tokenCache[mode]
+  if (cached) return cached
+  const style = getComputedStyle(document.documentElement)
+  const read = (name: string): string => style.getPropertyValue(name).trim()
+  const tokens = {
+    bg: read('--bg'),
+    surface: read('--surface'),
+    surface2: read('--surface-2'),
+    surface3: read('--surface-3'),
+    border: read('--border'),
+    borderStrong: read('--border-strong'),
+    text: read('--text'),
+    text2: read('--text-2'),
+    muted: read('--muted'),
+    faint: read('--faint'),
+    accent: read('--accent'),
+    ok: read('--ok'),
+    warn: read('--warn'),
+    danger: read('--danger'),
+    info: read('--info'),
+  }
+  if (tokens.bg) tokenCache[mode] = tokens
+  return tokens
+}
+
+function rgb(hex: string) {
+  const n = Number.parseInt(hex.slice(1), 16)
+  return { r: n >> 16, g: (n >> 8) & 255, b: n & 255 }
+}
+
+export function readTerminalTheme(mode: ThemeMode = currentThemeMode()): GhosttyTheme {
+  const t = readThemeTokens(mode)
+  const light = mode === 'light'
+  return {
+    background: rgb(t.bg),
+    foreground: rgb(t.text),
+    cursor: rgb(t.accent),
+    selectionBackground: light ? '#f8d8e8' : '#4a1f36',
+    palette: [
+      light ? t.text : t.surface3, t.danger, t.ok, t.warn, t.info,
+      light ? '#a83888' : '#d98ad0', light ? '#189090' : '#6fc7c9', light ? t.text : t.text2,
+      t.faint,
+      ...(light
+        ? ['#d84858', '#38a870', '#c08818', '#5878d8', '#c058a8', '#3898a0', '#181820']
+        : ['#f78e9b', '#86dfb2', '#efca86', '#a6c3f2', '#e9a9e2', '#97dcdd', '#f4f4f7']),
+    ].map(rgb),
+  }
+}
+
+export function readMermaidThemeConfig(mode: ThemeMode = currentThemeMode()) {
+  const t = readThemeTokens(mode)
+  return {
+    theme: mode === 'light' ? ('default' as const) : ('dark' as const),
+    themeVariables: {
+      darkMode: mode !== 'light',
+      background: t.surface,
+      fontFamily: 'Inter Variable, Inter, system-ui, sans-serif',
+      primaryColor: t.surface3,
+      primaryTextColor: t.text,
+      primaryBorderColor: t.borderStrong,
+      lineColor: t.muted,
+      secondaryColor: t.surface2,
+      tertiaryColor: t.bg,
+      textColor: t.text,
+      mainBkg: t.surface2,
+      nodeBorder: t.borderStrong,
+      clusterBkg: t.surface,
+      clusterBorder: t.border,
+      edgeLabelBackground: t.bg,
+    },
+  }
+}

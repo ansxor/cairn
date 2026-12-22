@@ -1,19 +1,22 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { Database } from 'bun:sqlite'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect } from 'effect'
-import type { Asset, Ticket, Workstream } from '../shared'
+import type { Asset, CanvasGroup, Ticket, Workstream } from '../shared'
 import {
   DependencyCycle,
   Hub,
   HubService,
+  InvalidInput,
   MessageNotFound,
   MessageTargetMismatch,
   PageRevisionConflict,
   TicketNotReady,
   hubLayer,
 } from './index'
+import { MIGRATIONS } from './schema'
 
 const roots: string[] = []
 const hubs: Hub[] = []
@@ -58,7 +61,7 @@ describe('Hub fresh init and schema', () => {
     const journal = hub.db.query<{ journal_mode: string }, []>('PRAGMA journal_mode').get()
     expect(journal?.journal_mode).toBe('wal')
     const version = hub.db.query<{ user_version: number }, []>('PRAGMA user_version').get()
-    expect(version?.user_version).toBeGreaterThanOrEqual(2)
+    expect(version?.user_version).toBeGreaterThanOrEqual(3)
 
     const names = hub.db
       .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")
@@ -68,6 +71,7 @@ describe('Hub fresh init and schema', () => {
       'pages',
       'page_revisions',
       'assets',
+      'artifacts',
       'tickets',
       'ticket_deps',
       'ticket_comments',
@@ -76,6 +80,7 @@ describe('Hub fresh init and schema', () => {
       'timeline_events',
       'canvases',
       'tiles',
+      'canvas_groups',
       'backlinks',
       'search_fts',
     ]) {
@@ -85,6 +90,7 @@ describe('Hub fresh init and schema', () => {
     const state = hub.state()
     expect(state.canvas.id).toBe('default')
     expect(state.canvas.viewport).toEqual({ x: 0, y: 0, zoom: 1 })
+    expect(state.canvas.groups).toEqual([])
     const kinds = state.canvas.tiles.map((tile) => tile.kind)
     expect(kinds).toContain('page')
     expect(kinds).toContain('ticket_board')
@@ -111,6 +117,37 @@ describe('Hub fresh init and schema', () => {
     expect(second.page('notes')?.body).toBe('persisted')
     expect(second.pages().filter((page) => page.slug === 'home').length).toBe(1)
     expect(second.canvas().tiles.length).toBe(4)
+  })
+
+  test('upgrades version-2 databases in place and preserves existing canvas data', () => {
+    const root = tempRoot()
+    mkdirSync(join(root, '.cairn'), { recursive: true })
+    const db = new Database(join(root, '.cairn', 'cairn.db'), { create: true })
+    for (const migration of MIGRATIONS.filter((entry) => entry.version <= 2)) db.run(migration.sql)
+    db.run('PRAGMA user_version = 2')
+    db.run('INSERT INTO canvases(id, name) VALUES(?, ?)', ['default', 'default'])
+    db.run(
+      `INSERT INTO tiles(id, canvas_id, kind, target_ref, x, y, w, h, z_index, minimized)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ['tile-old', 'default', 'page', 'home', 10, 20, 320, 240, 2, 0],
+    )
+    db.close()
+
+    const hub = openHub(root)
+    expect(hub.canvas().tiles.map((tile) => tile.id)).toEqual(['tile-old'])
+    expect(hub.canvas().groups).toEqual([])
+    const group: CanvasGroup = {
+      id: 'group-upgraded',
+      canvas_id: 'default',
+      title: 'Upgraded',
+      color: 'warn',
+      x: 0,
+      y: 0,
+      w: 400,
+      h: 300,
+    }
+    expect(hub.saveGroup(group)).toEqual(group)
+    expect(hub.canvas().groups).toEqual([group])
   })
 })
 
@@ -362,6 +399,73 @@ describe('tickets DAG and claims', () => {
   })
 })
 
+describe('artifact catalog', () => {
+  test('upgrades existing assets and disambiguates uploads without changing CAS metadata', () => {
+    const root = tempRoot()
+    mkdirSync(join(root, '.cairn'))
+    const db = new Database(join(root, '.cairn', 'cairn.db'), { create: true })
+    for (const migration of MIGRATIONS.filter((entry) => entry.version <= 3)) db.run(migration.sql)
+    db.run('PRAGMA user_version = 3')
+    db.run(`INSERT INTO assets(id, sha256, filename, mime, created_by, created_at) VALUES
+      ('one', x'01', '/old/report.pdf', 'application/pdf', 'human', 1),
+      ('two', x'02', 'report (2).pdf', 'application/pdf', 'human', 2),
+      ('three', x'03', 'report.pdf', 'application/pdf', 'human', 3)`)
+    db.close()
+
+    const hub = openHub(root)
+    const previous = hub.asset('three')!
+    hub.saveAsset({ ...previous, id: 'four', sha256: '04' })
+    expect(Object.fromEntries(hub.artifacts().map((entry) => [entry.id, entry.name]))).toEqual({
+      one: 'report.pdf', two: 'report (2).pdf', three: 'report (3).pdf', four: 'report (4).pdf',
+    })
+    expect(hub.artifacts().every((entry) => entry.parent_id === null)).toBe(true)
+    expect(hub.asset('one')?.filename).toBe('/old/report.pdf')
+    expect(hub.asset('four')?.filename).toBe('report.pdf')
+    expect(hub.search('application/pdf').map((hit) => hit.ref).sort()).toEqual([
+      'art://four', 'art://one', 'art://three', 'art://two',
+    ])
+  })
+
+  test('guards the hierarchy and keeps text, references and storage metadata across moves and restarts', () => {
+    const hub = openHub()
+    const file = hub.saveAsset({
+      id: 'transcript-1', filename: 'original.txt', mime: 'text/plain', sha256: 'aa',
+      created_by: 'human', created_at: 100, width: null, height: null,
+    })
+    hub.indexArtifactText(file.id, `needle ${'é '.repeat(45000)}beyondlimit`)
+    const parent = hub.createFolder('Archive', null)
+    const child = hub.createFolder('Sessions', parent.id)
+    const deep = hub.createFolder('Past', child.id)
+    for (const name of ['', ' ', '.', '..', '/tmp', 'a/b', 'a\\b', 'bad\u0000name', 'archive', 'original.txt']) {
+      expect(() => hub.createFolder(name, null)).toThrow(InvalidInput)
+    }
+    expect(() => hub.createFolder('Missing', 'missing')).toThrow(InvalidInput)
+    expect(() => hub.createFolder('Nested', file.id)).toThrow(InvalidInput)
+    expect(() => hub.moveArtifact(parent.id, parent.name, parent.id)).toThrow(InvalidInput)
+    expect(() => hub.moveArtifact(parent.id, parent.name, deep.id)).toThrow(InvalidInput)
+    expect(() => hub.moveArtifact(file.id, 'Past', child.id)).toThrow(InvalidInput)
+    expect(() => hub.moveArtifact(file.id, 'Copy', file.id)).toThrow(InvalidInput)
+    expect(() => hub.removeFolder(file.id)).toThrow(InvalidInput)
+    expect(() => hub.removeFolder(parent.id)).toThrow(InvalidInput)
+    expect(hub.artifacts()).toContainEqual(parent)
+    const moved = hub.moveArtifact(file.id, 'Minutes.txt', deep.id)
+    expect(moved.asset).toEqual(file)
+    expect(() => hub.removeFolder(deep.id)).toThrow(InvalidInput)
+    hub.saveAsset(file)
+    hub.close()
+
+    const reopened = openHub(hub.root)
+    expect(reopened.artifacts()).toContainEqual(moved)
+    expect(reopened.search('needle')).toMatchObject([{ kind: 'artifact', title: 'Minutes.txt', ref: 'art://transcript-1' }])
+    expect(reopened.search('art://transcript-1')[0]?.title).toBe('Minutes.txt')
+    expect(reopened.search('original.txt')).toEqual([])
+    expect(reopened.search('beyondlimit')).toEqual([])
+    reopened.moveArtifact(file.id, 'Minutes.txt', null)
+    reopened.removeFolder(deep.id)
+    expect(reopened.artifacts()).not.toContainEqual(deep)
+  })
+})
+
 describe('assets, workstreams, messages, timeline', () => {
   test('assets store sha256 as a BLOB and round-trip hex', () => {
     const hub = openHub()
@@ -543,6 +647,101 @@ describe('canvas and tiles', () => {
       thrown = error
     }
     expect(errorTag(thrown)).toBe('InvalidInput')
+  })
+
+  test('groups move only selected existing same-canvas tiles by position delta', () => {
+    const hub = openHub()
+    const initial = hub.canvas()
+    const home = initial.tiles.find((tile) => tile.id === 'tile-home')!
+    const timeline = initial.tiles.find((tile) => tile.id === 'tile-timeline')!
+    const artTile = {
+      id: 'tile-art',
+      canvas_id: 'art',
+      kind: 'artboard' as const,
+      target_ref: 'art',
+      x: 5,
+      y: 6,
+      w: 300,
+      h: 200,
+      z_index: 0,
+      minimized: 0,
+    }
+    hub.saveTile(artTile)
+    const group: CanvasGroup = {
+      id: 'group-a',
+      canvas_id: 'default',
+      title: 'Core',
+      color: 'accent',
+      x: 10,
+      y: 20,
+      w: 200,
+      h: 150,
+    }
+
+    expect(hub.saveGroup(group, [home.id])).toEqual(group)
+    expect(hub.canvas().groups).toEqual([group])
+    expect(hub.canvas('art').groups).toEqual([])
+    expect(hub.canvas().tiles.find((tile) => tile.id === home.id)).toEqual(home)
+
+    const resized: CanvasGroup = { ...group, title: 'Renamed', color: 'info', w: 240, h: 180 }
+    expect(hub.saveGroup(resized, [home.id])).toEqual(resized)
+    expect(hub.canvas().groups).toEqual([resized])
+    expect(hub.canvas().tiles.find((tile) => tile.id === home.id)).toEqual(home)
+
+    const moved: CanvasGroup = { ...resized, color: 'ok', x: 40, y: 50 }
+    expect(hub.saveGroup(moved, [home.id, home.id, 'missing', artTile.id])).toEqual(moved)
+    const after = hub.canvas()
+    expect(after.groups).toEqual([moved])
+    expect(after.tiles.find((tile) => tile.id === home.id)).toEqual({
+      ...home,
+      x: home.x + 30,
+      y: home.y + 30,
+    })
+    expect(after.tiles.find((tile) => tile.id === timeline.id)).toEqual(timeline)
+    expect(hub.canvas('art').tiles.find((tile) => tile.id === artTile.id)).toEqual(artTile)
+
+    hub.deleteGroup(group.id)
+    expect(hub.canvas().groups).toEqual([])
+    expect(hub.canvas().tiles.find((tile) => tile.id === home.id)).toEqual({
+      ...home,
+      x: home.x + 30,
+      y: home.y + 30,
+    })
+  })
+
+  test('groups validate geometry and color and roll back atomic tile moves', () => {
+    const hub = openHub()
+    const group: CanvasGroup = {
+      id: 'group-valid',
+      canvas_id: 'default',
+      title: 'Valid',
+      color: 'accent',
+      x: 10,
+      y: 20,
+      w: 200,
+      h: 150,
+    }
+    expect(() => hub.saveGroup({ ...group, id: '' })).toThrow(InvalidInput)
+    expect(() => hub.saveGroup({ ...group, canvas_id: '' })).toThrow(InvalidInput)
+    expect(() => hub.saveGroup({ ...group, color: 'danger' as never })).toThrow(InvalidInput)
+    expect(() => hub.saveGroup({ ...group, x: Number.NaN })).toThrow(InvalidInput)
+    expect(() => hub.saveGroup({ ...group, y: Number.POSITIVE_INFINITY })).toThrow(InvalidInput)
+    expect(() => hub.saveGroup({ ...group, w: 0 })).toThrow(InvalidInput)
+    expect(() => hub.saveGroup({ ...group, h: -1 })).toThrow(InvalidInput)
+    expect(() => hub.saveGroup(group, 'tile-home' as never)).toThrow(InvalidInput)
+
+    const home = hub.canvas().tiles.find((tile) => tile.id === 'tile-home')!
+    hub.saveGroup(group)
+    hub.db.run(
+      `CREATE TRIGGER block_tile_move BEFORE UPDATE ON tiles
+       WHEN NEW.id = 'tile-timeline' BEGIN SELECT RAISE(ABORT, 'blocked'); END`,
+    )
+    expect(() =>
+      hub.saveGroup({ ...group, x: 25, y: 35 }, ['tile-home', 'tile-timeline', 'tile-home']),
+    ).toThrow()
+    hub.db.run('DROP TRIGGER block_tile_move')
+    expect(hub.canvas().groups).toEqual([group])
+    expect(hub.canvas().tiles.find((tile) => tile.id === 'tile-home')).toEqual(home)
   })
 })
 

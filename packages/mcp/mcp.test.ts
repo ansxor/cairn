@@ -166,6 +166,7 @@ describe('cairn MCP server', () => {
     closes.push(director.close)
     const directorTools = (await director.client.listTools()).tools.map((tool) => tool.name)
     for (const name of [
+      'render_widget',
       'list_ready_tickets',
       'claim_ticket',
       'comment_ticket',
@@ -200,12 +201,44 @@ describe('cairn MCP server', () => {
     const worker = await connectInMemory(workerCtx)
     closes.push(worker.close)
     const workerTools = (await worker.client.listTools()).tools.map((tool) => tool.name)
+    expect(workerTools).toContain('render_widget')
     expect(workerTools).toContain('list_ready_tickets')
     expect(workerTools).toContain('attach_asset')
     expect(workerTools).toContain('workstream_diff')
     for (const name of DIRECTOR_ONLY) {
       expect(workerTools).not.toContain(name)
     }
+  })
+
+  test('render_widget only acknowledges delivery into a live conversation and replays the widget', async () => {
+    const { server, root } = await startTestServer()
+    const response = await fetch(`${server.url}/api/spawn`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ driver: 'omp-rpc-ui' }),
+    })
+    const workstream = await response.json() as Workstream
+    const options = { root, role: 'worker' as const, url: server.url, env: {} }
+    const worker = await connectInMemory(createMcpContext({ ...options, workstreamId: workstream.id }))
+    const detached = await connectInMemory(createMcpContext(options))
+    closes.push(worker.close, detached.close)
+    const render = (title: string, html: string) =>
+      worker.client.callTool({ name: 'render_widget', arguments: { title, html } })
+    const widget = { title: 'Breakdown', html: '<details><summary>Totals</summary>42</details>' }
+    expect((await detached.client.callTool({ name: 'render_widget', arguments: widget })).isError).toBe(true)
+    const result = await render(widget.title, widget.html)
+    expect(result.content).toEqual([{ type: 'text', text: 'widget_ready' }])
+    const socket = new WebSocket(server.url.replace('http:', 'ws:') + '/ws')
+    try {
+      const received = Promise.withResolvers<unknown>()
+      socket.onerror = () => received.reject(new Error('Widget replay connection failed'))
+      socket.onmessage = ({ data }) => {
+        const frame = JSON.parse(data)
+        if (frame.event?.type === 'Widget') received.resolve(frame)
+      }
+      expect(await received.promise).toMatchObject({ id: workstream.id, replay: true, event: { type: 'Widget', ...widget } })
+    } finally { socket.close() }
+    expect((await render(' ', '<p>Totals')).isError).toBe(true)
+    expect((await render('Totals', '\n\t')).isError).toBe(true)
+    expect((await render('Totals', 'x'.repeat(65_537))).isError).toBe(true)
   })
 
   test('worker ticket, wiki, asset, messaging, eval, and timeline tools work', async () => {

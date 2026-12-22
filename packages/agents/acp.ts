@@ -83,7 +83,8 @@ export async function startAcpDriver(options: AgentOptions, emit: (event: AgentE
   let exited = false
   let requestSeq = 0
   let initRequestId = 0
-  let newSessionRequestId = 0
+  let sessionRequestId = 0
+  let canLoad = false
   let sessionId: string | undefined
   let workPending = false
   let lastStatusKey = ''
@@ -229,35 +230,49 @@ export async function startAcpDriver(options: AgentOptions, emit: (event: AgentE
     write({ jsonrpc: '2.0', id: rawId, error: { code: -32601, message: `Method not supported by cairn: ${method}` } })
   }
 
+  function failSession(detail: string) {
+    exited = true
+    setStatus('exited', detail)
+    closeStdin(proc)
+    scheduleKill(proc)
+  }
+
   const handleResponse = (frame: Record<string, unknown>): void => {
     const rawId = frame.id
     const id = typeof rawId === 'number' ? rawId : typeof rawId === 'string' ? rawId : undefined
     if (id === undefined) return
     if (initRequestId !== 0 && id === initRequestId) {
       if (frame.error !== undefined) {
-        setStatus('blocked', rpcErrorMessage(frame.error))
+        failSession(rpcErrorMessage(frame.error))
         return
       }
-      newSessionRequestId = nextId()
+      canLoad = asRecord(asRecord(frame.result)?.agentCapabilities)?.loadSession === true
+      if (options.resumeSession && !canLoad) {
+        failSession('This ACP agent no longer supports session loading.')
+        return
+      }
+      sessionRequestId = nextId()
       write({
         jsonrpc: '2.0',
-        id: newSessionRequestId,
-        method: 'session/new',
+        id: sessionRequestId,
+        method: options.resumeSession ? 'session/load' : 'session/new',
         params: {
+          sessionId: options.resumeSession,
           cwd: options.workstream.path,
           mcpServers: toAcpMcpServers(buildMcpServers(options)),
         },
       })
       return
     }
-    if (newSessionRequestId !== 0 && id === newSessionRequestId) {
+    if (sessionRequestId !== 0 && id === sessionRequestId) {
       if (frame.error !== undefined) {
-        setStatus('blocked', rpcErrorMessage(frame.error))
+        failSession(rpcErrorMessage(frame.error))
         return
       }
-      const result = asRecord(frame.result)
-      if (result && typeof result.sessionId === 'string') {
-        sessionId = result.sessionId
+      const loaded = options.resumeSession ?? asRecord(frame.result)?.sessionId
+      if (typeof loaded === 'string' && loaded) {
+        sessionId = loaded
+        if (canLoad && !closed && !exited) options.onSession?.(sessionId)
         if (!workPending) setStatus('idle')
         const queued = pendingPrompts.splice(0)
         for (const text of queued) sendSessionPrompt(text)
@@ -297,7 +312,7 @@ export async function startAcpDriver(options: AgentOptions, emit: (event: AgentE
         if (method === 'session/update') {
           const params = asRecord(frame.params)
           const update = asRecord(params?.update)
-          if (update) handleSessionUpdate(update)
+          if (update && (!options.resumeSession || sessionId)) handleSessionUpdate(update)
         }
         return
       }

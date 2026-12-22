@@ -170,6 +170,8 @@ describe('exportProject', () => {
   test('writes markdown, rendered HTML, JSON snapshot and CAS assets', async () => {
     await withHub(async (hub, root) => {
       const asset = await attachAsset(hub, 'pixel.png', ONE_PIXEL_PNG)
+      const folder = hub.createFolder('Sprites & icons', null)
+      const moved = hub.moveArtifact(asset.id, 'Sprite <one>.png', folder.id)
       const ticket = hub.createTicket({ title: 'Export <me>', body: 'Track #1' })
       const markdownBody = `# Architecture\n\nSee #${ticket.id} and [[art/sprites]].`
       hub.writePage({ slug: 'architecture', title: 'Architecture', body: markdownBody })
@@ -184,11 +186,14 @@ describe('exportProject', () => {
         pages: Array<{ slug: string }>
         tickets: Array<{ id: number; title: string }>
         assets: Array<{ id: string }>
+        artifacts: Array<{ id: string; name: string; parent_id: string | null }>
       }
       expect(snapshot.pages.length).toBeGreaterThanOrEqual(2)
       expect(snapshot.pages.some((page) => page.slug === 'architecture')).toBe(true)
       expect(snapshot.tickets[0]!.title).toBe('Export <me>')
       expect(snapshot.assets[0]!.id).toBe(asset.id)
+      expect(snapshot.artifacts).toContainEqual(folder)
+      expect(snapshot.artifacts).toContainEqual(moved)
 
       expect(readFileSync(join(out, 'pages', 'architecture.md'), 'utf8')).toBe(markdownBody)
       expect(readFileSync(join(out, 'pages', 'art', 'sprites.json'), 'utf8')).toBe(boardBody)
@@ -200,6 +205,9 @@ describe('exportProject', () => {
       const indexHtml = readFileSync(join(out, 'index.html'), 'utf8')
       expect(indexHtml).toContain('Export &lt;me&gt;')
       expect(indexHtml).toContain('rendered/architecture.html')
+      expect(indexHtml).toContain('Sprites &amp; icons/')
+      expect(indexHtml).toContain('Sprite &lt;one&gt;.png')
+      expect(indexHtml).toContain(`assets/${asset.id}.png`)
       expect(JSON.parse(readFileSync(join(out, 'tickets.json'), 'utf8'))).toHaveLength(1)
       expect(Array.isArray(JSON.parse(readFileSync(join(out, 'timeline.json'), 'utf8')))).toBe(true)
     })

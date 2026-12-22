@@ -4,38 +4,46 @@ import type { ServerWebSocket } from 'bun'
 import { Effect, ManagedRuntime, Schema } from 'effect'
 import { webAsset } from '../../scripts/web'
 import { startAgent } from '../agents'
+import { Transcript } from './transcripts'
+import { DiscussionWatches } from './discussion-watch'
+import { qcsMarkupAsset } from './qcs-markup'
+import { WatcherPreferences } from './watcher-settings'
 import { startHookDispatcher, type HookDispatcher } from '../automation'
 import { Hub, HubService, hubLayer } from '../core'
-import { syncHistory } from '../history'
-import { createMcpHttpHandler, type McpHttpHandler } from '../mcp'
+import { readCommitGraph, syncHistory } from '../history'
+import { createMcpHttpHandler, widgetInput, type McpHttpHandler } from '../mcp'
 import { evaluate } from '../plugins'
 import {
-    ClientEventSchema,
-    MessageSchema,
-    PageInputSchema,
-    SpawnSchema,
-    TileSchema,
-    TicketInputSchema,
-    TicketPatchSchema,
-    ViewportSchema,
-    type AgentDriver,
-    type AgentEvent,
-    type AgentOptions,
-    type Backend,
-    type CheckResult,
-    type Diff,
-    type Driver,
-    type Page,
-    type PageInput,
-    type PageView, type Role, type ServerEvent,
-    type Spawn,
-    type Ticket,
-    type TicketComment,
-    type TicketInput,
-    type TicketPatch,
-    type Tile,
-    type Viewport,
-    type Workstream
+  CanvasGroupInputSchema,
+  ClientEventSchema,
+  MessageSchema,
+  PageInputSchema,
+  SpawnSchema,
+  TileSchema,
+  TicketInputSchema,
+  TicketPatchSchema,
+  ViewportSchema,
+  type AgentDriver,
+  type AgentEvent,
+  type AgentCommand,
+  type AgentOptions,
+  type Asset,
+  type Backend,
+  type CanvasGroup,
+  type CheckResult,
+  type Diff,
+  type Driver,
+  type Page,
+  type PageInput,
+  type PageView, type Role, type ServerEvent,
+  type Spawn,
+  type Ticket,
+  type TicketComment,
+  type TicketInput,
+  type TicketPatch,
+  type Tile,
+  type Viewport,
+  type Workstream
 } from '../shared'
 import { createCheckout, cleanCheckout, diff, runCheck, merge } from '../vcs'
 import { assetPath, attachAsset, renderPage } from '../wiki'
@@ -61,6 +69,7 @@ const defaultDeps = {
   renderPage,
   assetPath,
   evaluate,
+  readCommitGraph,
   syncHistory,
 }
 
@@ -89,12 +98,22 @@ export interface ServerHandle {
 const MAX_EVENTS = 500
 const MAX_EVENT_BYTES = 256 * 1024
 
+interface SavedSession {
+  driver: Exclude<Driver, 'pty'>
+  role: Role
+  session_id: string | null
+  transcript_id: string
+}
+
 interface AgentChannel {
   workstream: Workstream
+  kind: Driver
+  transcript?: Transcript
   driver: AgentDriver | null
   events: AgentEvent[]
   bytes: number
   exited: boolean
+  latestState: Extract<AgentEvent, { type: 'AgentState' }> | null
 }
 
 function errorMessage(error: unknown): string {
@@ -202,7 +221,11 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
   }
 
   const agents = new Map<string, AgentChannel>()
+  const savedSession = hub.db.query<SavedSession, [string]>(
+    'SELECT driver, role, session_id, transcript_id FROM agent_sessions WHERE workstream_id = ?',
+  )
   const clients = new Set<ServerWebSocket<undefined>>()
+  const choiceQueries = new Map<string, { ws: ServerWebSocket<undefined>; workstreamId: string; requestId: string; at: number }>()
   const allowedHosts = new Set(['localhost', '127.0.0.1', '::1'])
   const boundHost = normalizeHostname(host)
   if (boundHost !== '0.0.0.0' && boundHost !== '::' && boundHost !== '') allowedHosts.add(boundHost)
@@ -222,20 +245,55 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
   }
 
   let hooks: HookDispatcher | null = null
-  const broadcastRefresh = (): void => broadcast({ type: 'refresh' })
+  const watcherPreferences = new WatcherPreferences(root)
+  const watches = new DiscussionWatches(hub, (source, agent) => broadcast({ type: 'handoff', source, agent }), (id, input) => {
+    const channel = agents.get(id)
+    return !!channel && sendCommand(channel, input)
+  }, watcherPreferences.model, id => agents.get(id)?.events ?? [])
+  const broadcastRefresh = (): void => {
+    watches.refresh()
+    broadcast({ type: 'refresh' })
+  }
   const refresh = (): void => {
     broadcastRefresh()
     void hooks?.notify()
   }
 
   const appendEvent = (channel: AgentChannel, event: AgentEvent): void => {
-    channel.events.push(event)
-    channel.bytes += safeStringify(event).length
-    while (channel.events.length > 1 && (channel.events.length > MAX_EVENTS || channel.bytes > MAX_EVENT_BYTES)) {
-      const removed = channel.events.shift()
-      if (removed) channel.bytes -= safeStringify(removed).length
+    channel.transcript?.record(event)
+    if (event.type === 'AgentState') {
+      channel.latestState = event
+    } else if (event.type !== 'AgentActionResult') {
+      channel.events.push(event)
+      channel.bytes += safeStringify(event).length
+      while (channel.events.length > 1 && (channel.events.length > MAX_EVENTS || channel.bytes > MAX_EVENT_BYTES)) {
+        const removed = channel.events.shift()
+        if (removed) channel.bytes -= safeStringify(removed).length
+      }
     }
     if (event.type === 'StatusChange' && event.status === 'exited') channel.exited = true
+  }
+
+  function sendCommand(channel: AgentChannel, command: AgentCommand) {
+    if (!channel.driver || channel.exited) return false
+    const id = channel.workstream.id
+    const record = (event: AgentEvent) => {
+      appendEvent(channel, event)
+      broadcast({ type: 'agent', id, event })
+    }
+    if (command.type === 'input' && command.turn) {
+      const { id, caption, attachments } = command.turn
+      record({ type: 'UserPrompt', id, text: caption ?? command.text, attachments })
+    }
+    try {
+      channel.driver.send(command)
+      return true
+    } catch {
+      if (command.type === 'input' && command.turn) {
+        record({ type: 'PromptRejected', id: command.turn.id, error: 'Could not send to the agent.' })
+      }
+      return false
+    }
   }
 
   const fail = (status: number, message: string): Effect.Effect<never, ServerError> =>
@@ -315,12 +373,14 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
   const decodeTicketInput = Schema.decodeUnknownSync(TicketInputSchema)
   const decodeTicketPatch = Schema.decodeUnknownSync(TicketPatchSchema)
   const decodeTile = Schema.decodeUnknownSync(TileSchema)
+  const decodeGroup = Schema.decodeUnknownSync(CanvasGroupInputSchema)
   const decodeSpawn = Schema.decodeUnknownSync(SpawnSchema)
   const decodeMessage = Schema.decodeUnknownSync(MessageSchema)
+  const decodeArtifact = Schema.decodeUnknownSync(Schema.Struct({ name: Schema.NonEmptyString, parent_id: Schema.NullOr(Schema.NonEmptyString) }))
   const decodeViewport = Schema.decodeUnknownSync(ViewportSchema)
   const decodeClientEvent = Schema.decodeUnknownSync(ClientEventSchema)
 
-  const spawnEffect = (input: Spawn, currentUrl: () => string): Effect.Effect<Workstream, ServerError, HubService> =>
+  const spawnEffect = (input: Spawn, currentUrl: () => string, resume?: SavedSession): Effect.Effect<Workstream, ServerError, HubService> =>
     Effect.gen(function* () {
       const hub = yield* HubService
 
@@ -378,7 +438,7 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
       workstream = {
         ...workstream,
         ticket_id: ticketId,
-        harness_cmd: input.cmd ?? workstream.harness_cmd,
+        harness_cmd: input.cmd ?? null,
       }
       yield* attempt(() => hub.saveWorkstream(workstream), 500).pipe(
         Effect.catch((error) =>
@@ -409,13 +469,45 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
 
       const channel: AgentChannel = {
         workstream,
+        kind: input.driver,
         driver: null,
         events: [],
         bytes: 0,
         exited: false,
+        latestState: null,
+      }
+      if (input.driver !== 'pty') {
+        channel.transcript = yield* attempt(() => new Transcript(hub, workstream,
+          (id, sha256) => broadcast({ type: 'transcript', id, sha256 }), resume?.transcript_id))
       }
       agents.set(workstream.id, channel)
+      let sessionId = resume?.session_id ?? null
+      const initialEvents: AgentEvent[] = []
       const emit = (event: AgentEvent): void => {
+        if (agents.get(workstream.id) !== channel || stopped) return
+        if (!channel.driver) {
+          if (!channel.exited) initialEvents.push(event)
+          return
+        }
+        if (event.type === 'StatusChange' && event.status === 'exited' && sessionId) event = { ...event, resumable: true }
+        if (event.type === 'ModelChoices' || event.type === 'CommandChoices') {
+          const pending = choiceQueries.get(event.requestId)
+          if (pending && pending.workstreamId === workstream.id) {
+            choiceQueries.delete(event.requestId)
+            try {
+              pending.ws.send(
+                safeStringify({
+                  type: 'agent',
+                  id: workstream.id,
+                  event: { ...event, requestId: pending.requestId },
+                } satisfies ServerEvent),
+              )
+            } catch {
+              // Requester closed while the query was in flight.
+            }
+          }
+          return
+        }
         appendEvent(channel, event)
         broadcast({ type: 'agent', id: workstream.id, event })
       }
@@ -429,6 +521,17 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
         prompt: input.prompt,
         role: (input.role ?? 'worker') as Role,
         mcpServers: config.mcpServers,
+        onMessageEnd: () => { void channel.transcript?.flush() },
+        resumeSession: resume?.session_id ?? undefined,
+        onSession(id) {
+          if (stopped || agents.get(workstream.id) !== channel || sessionId === id) return
+          sessionId = id
+          if (channel.driver) hub.db.run('UPDATE agent_sessions SET session_id = ? WHERE workstream_id = ?', [id, workstream.id])
+        },
+        resolveAsset(id) {
+          const asset = hub.asset(id)
+          return asset ? { path: deps.assetPath(hub, asset), mime: asset.mime } : null
+        },
       }
 
       let driver: AgentDriver
@@ -454,6 +557,16 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
         return yield* fail(500, errorMessage(error))
       }
       channel.driver = driver
+      if (channel.transcript) {
+        hub.db.run(`INSERT OR REPLACE INTO agent_sessions(workstream_id, driver, role, session_id, transcript_id)
+          VALUES(?, ?, ?, ?, ?)`, [workstream.id, input.driver, agentOptions.role, sessionId, channel.transcript.id])
+        if (!resume) broadcast({ type: 'agent', id: workstream.id, event: { type: 'SessionStart', driver: input.driver } })
+        if (input.prompt) emit({ type: 'UserPrompt', id: crypto.randomUUID(), text: input.prompt })
+      } else {
+        hub.db.run('DELETE FROM agent_sessions WHERE workstream_id = ?', [workstream.id])
+      }
+      for (const event of initialEvents) emit(event)
+      initialEvents.length = 0
 
       const canvas = yield* attempt(() => hub.canvas('default'))
       const existingTile = canvas.tiles.find(
@@ -493,8 +606,36 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
     const path = urlObj.pathname
     const segments = path.split('/').filter(Boolean)
 
+    if (method === 'GET' && path.startsWith('/api/qcs-markup/')) {
+      return qcsMarkupAsset(path.slice('/api/qcs-markup/'.length))
+    }
+
+    if (method === 'POST' && path.startsWith('/api/widgets/')) {
+      if (!request.headers.get('content-type')?.startsWith('application/json')) return jsonResponse({ error: 'Expected JSON' }, 415)
+      const id = path.slice('/api/widgets/'.length)
+      const widget = widgetInput.safeParse(await request.json().catch(() => null))
+      if (!widget.success) return jsonResponse({ error: 'Invalid widget' }, 400)
+      const channel = agents.get(id)
+      if (!channel?.driver || channel.exited || !channel.transcript) return jsonResponse({ error: 'Agent is not active' }, 409)
+      const event: AgentEvent = { type: 'Widget', id: crypto.randomUUID(), ...widget.data }
+      appendEvent(channel, event)
+      broadcast({ type: 'agent', id, event })
+      return jsonResponse({ id: event.id })
+    }
+
     if (path === '/api/health' && method === 'GET') {
       return jsonResponse({ ok: true, root })
+    }
+
+    if (path === '/api/graph' && method === 'GET') {
+      const rawSkip = urlObj.searchParams.get('skip')
+      const skip = rawSkip === null ? 0 : Number(rawSkip)
+      if (!Number.isSafeInteger(skip) || skip < 0) {
+        return jsonResponse({ error: 'skip must be a non-negative integer' }, 400)
+      }
+      return runEffect(Effect.gen(function* () {
+        return yield* attemptPromise(() => deps.readCommitGraph(root, { skip }), 500)
+      }))
     }
 
     if (path === '/api/state' && method === 'GET') {
@@ -662,9 +803,33 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
         return runEffect(Effect.gen(function* () {
           const hub = yield* HubService
           const input = yield* bodyEffect(request, decodeMessage)
-          const message = yield* attempt(() => hub.sendMessage('human', input.to, input.body, 'msg'))
+          const author = input.name ? `human:${input.name.trim()}` : 'human'
+          const message = yield* attempt(() => hub.sendMessage(author, input.to, input.body, 'msg'))
           refresh()
           return message
+        }))
+      }
+    }
+
+    if (path === '/api/artifacts' && method === 'GET') {
+      return runEffect(attempt(() => hub.artifacts()))
+    }
+
+    if (segments[0] === 'api' && segments[1] === 'artifacts') {
+      const id = segments[2]
+      if (segments.length === 3 && method === 'DELETE') {
+        return runEffect(attempt(() => {
+          hub.removeFolder(id)
+          refresh()
+          return { ok: true }
+        }))
+      }
+      if ((segments.length === 2 && method === 'POST') || (segments.length === 3 && method === 'PATCH')) {
+        return runEffect(Effect.gen(function* () {
+          const { name, parent_id } = yield* bodyEffect(request, decodeArtifact)
+          const entry = yield* attempt(() => id ? hub.moveArtifact(id, name, parent_id) : hub.createFolder(name, parent_id))
+          refresh()
+          return entry
         }))
       }
     }
@@ -699,16 +864,30 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
       ).catch((error: unknown) => error)
       if (result instanceof ServerError) return jsonResponse({ error: result.message }, result.status)
       if (result instanceof Error) return jsonResponse({ error: errorMessage(result) }, 404)
-      const { asset, path: filePath } = result as { asset: { mime: string }; path: string }
+      const { asset, path: filePath } = result as { asset: Asset; path: string }
       if (!existsSync(filePath)) return jsonResponse({ error: 'asset not found' }, 404)
-      return new Response(Bun.file(filePath), {
-        headers: {
-          'Content-Type': asset.mime || 'application/octet-stream',
-          'Content-Security-Policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
-          'Cache-Control': 'public, max-age=31536000, immutable',
-          'X-Content-Type-Options': 'nosniff',
-        },
+      const file = Bun.file(filePath)
+      if (urlObj.searchParams.has('metadata')) return jsonResponse({ ...asset, size: file.size })
+      const headers = new Headers({
+        'Content-Type': asset.mime || 'application/octet-stream',
+        'Content-Security-Policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+        'Cache-Control': asset.transcript ? 'private, no-store' : 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+        'Accept-Ranges': 'bytes',
       })
+      const range = request.headers.get('range')?.match(/^bytes=(\d*)-(\d*)$/i)
+      if (range && (range[1] || range[2])) {
+        const size = file.size
+        const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]))
+        const end = range[1] && range[2] ? Math.min(size - 1, Number(range[2])) : size - 1
+        if (end < start) {
+          headers.set('Content-Range', `bytes */${size}`)
+          return new Response(null, { status: 416, headers })
+        }
+        headers.set('Content-Range', `bytes ${start}-${end}/${size}`)
+        return new Response(file.slice(start, end + 1), { status: 206, headers })
+      }
+      return new Response(file, { headers })
     }
 
     if (path === '/api/tiles' && method === 'PUT') {
@@ -725,6 +904,26 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
       return runEffect(Effect.gen(function* () {
         const hub = yield* HubService
         yield* attempt(() => hub.deleteTile(tileId))
+        return { ok: true }
+      }))
+    }
+
+    if (path === '/api/groups' && method === 'PUT') {
+      return runEffect(Effect.gen(function* () {
+        const hub = yield* HubService
+        const input = yield* bodyEffect(request, decodeGroup)
+        const saved = yield* attempt(() => hub.saveGroup(input.group as CanvasGroup, input.tileIds))
+        refresh()
+        return saved
+      }))
+    }
+
+    if (segments[0] === 'api' && segments[1] === 'groups' && segments[2] && method === 'DELETE') {
+      const groupId = decodeURIComponent(segments[2])
+      return runEffect(Effect.gen(function* () {
+        const hub = yield* HubService
+        yield* attempt(() => hub.deleteGroup(groupId))
+        refresh()
         return { ok: true }
       }))
     }
@@ -764,6 +963,20 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
           const ws = yield* attempt(() => hub.workstream(workstreamId))
           if (!ws) return yield* fail(404, `workstream ${workstreamId} not found`)
           return ws
+        }))
+      }
+
+      if (action === 'resume' && method === 'POST') {
+        return runEffect(Effect.gen(function* () {
+          const saved = savedSession.get(workstreamId)
+          const ws = hub.workstream(workstreamId)
+          if (!ws || !saved) return yield* fail(409, 'No saved agent session for this checkout.')
+          const hasHistory = !!hub.asset(saved.transcript_id)
+          if (hasHistory && !saved.session_id) return yield* fail(409, 'This agent saved a transcript but does not support resuming.')
+          if (!existsSync(ws.path)) return yield* fail(409, 'The original checkout is missing.')
+          return yield* spawnEffect({
+            driver: saved.driver, role: saved.role, workstream_id: ws.id, cmd: ws.harness_cmd ?? undefined,
+          }, () => url, hasHistory ? saved : undefined)
         }))
       }
 
@@ -889,6 +1102,14 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
       return mcpHandler.fetch(request)
     }
 
+    if (requestUrl.pathname === '/api/settings/watcher') {
+      return watcherPreferences.handle(request, model => watches.configure(model))
+    }
+
+    if (requestUrl.pathname === '/api/handoff' && request.method === 'POST') {
+      return watches.handle(request)
+    }
+
     if (requestUrl.pathname.startsWith('/api/')) {
       return handleApi(request, requestUrl)
     }
@@ -908,18 +1129,46 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
       maxPayloadLength: 4 * 1024 * 1024,
       open(ws) {
         clients.add(ws)
+        function start(id: string, driver?: Driver, transcript?: string, bytes?: number) {
+          ws.send(safeStringify({
+            type: 'agent', id, replay: true, event: { type: 'SessionStart', driver, transcript, bytes },
+          } satisfies ServerEvent))
+        }
+        for (const tile of hub.canvas('default').tiles) {
+          if (tile.kind !== 'agent' || !tile.target_ref || agents.has(tile.target_ref)) continue
+          const saved = savedSession.get(tile.target_ref)
+          const asset = saved && hub.asset(saved.transcript_id)
+          const bytes = asset ? Bun.file(assetPath(hub, asset)).size : 0
+          start(tile.target_ref, saved?.driver, asset?.id, bytes)
+          ws.send(safeStringify({
+            type: 'agent', id: tile.target_ref, replay: true,
+            event: { type: 'StatusChange', status: 'exited', resumable: !!saved && (!asset || !!saved.session_id) },
+          } satisfies ServerEvent))
+        }
         for (const [id, channel] of agents) {
+          const transcript = channel.transcript
+          if (transcript) start(id, channel.kind, transcript.historyBytes ? transcript.id : undefined, transcript.historyBytes)
           for (const event of channel.events) {
             try {
-              ws.send(safeStringify({ type: 'agent', id, event } satisfies ServerEvent))
+              ws.send(safeStringify({ type: 'agent', id, event, replay: true } satisfies ServerEvent))
             } catch {
               break
+            }
+          }
+          if (channel.latestState) {
+            try {
+              ws.send(safeStringify({ type: 'agent', id, event: channel.latestState, replay: true } satisfies ServerEvent))
+            } catch {
+              // Client closed during replay.
             }
           }
         }
       },
       close(ws) {
         clients.delete(ws)
+        for (const [key, pending] of choiceQueries) {
+          if (pending.ws === ws) choiceQueries.delete(key)
+        }
       },
       message(ws, message) {
         let parsed: unknown
@@ -935,12 +1184,39 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
           return
         }
         const channel = agents.get(event.id)
-        if (!channel?.driver) return
-        try {
-          channel.driver.send(event.command)
-        } catch {
-          // Ignore send failures; never log prompt input.
+        if (!channel?.driver || channel.exited) {
+          if (event.command.type === 'input' && event.command.turn) {
+            ws.send(safeStringify({
+              type: 'agent', id: event.id,
+              event: { type: 'PromptRejected', id: event.command.turn.id, error: 'Session ended. Start a new agent.' },
+            } satisfies ServerEvent))
+          }
+          return
         }
+        if (event.command.type === 'queryModels' || event.command.type === 'queryCommands') {
+          const now = Date.now()
+          for (const [key, pending] of choiceQueries) {
+            if (now - pending.at > 60_000) choiceQueries.delete(key)
+          }
+          if (choiceQueries.size >= 200) {
+            const oldest = choiceQueries.keys().next().value
+            if (oldest) choiceQueries.delete(oldest)
+          }
+          const token = crypto.randomUUID()
+          choiceQueries.set(token, {
+            ws,
+            workstreamId: event.id,
+            requestId: event.command.requestId,
+            at: now,
+          })
+          try {
+            channel.driver.send({ ...event.command, requestId: token })
+          } catch {
+            choiceQueries.delete(token)
+          }
+          return
+        }
+        sendCommand(channel, event.command)
       },
     },
   })
@@ -977,6 +1253,7 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
     if (stopped) return
     stopped = true
     clearInterval(pollTimer)
+    await watches.close()
     if (mcpHandler) {
       try {
         await mcpHandler.close()
@@ -996,6 +1273,7 @@ export async function startServer(options: ServerOptions = {}): Promise<ServerHa
       }
       channel.exited = true
     }
+    await Promise.all(Array.from(agents.values(), channel => channel.transcript?.flush()))
     if (hooks) {
       try {
         await hooks.close()

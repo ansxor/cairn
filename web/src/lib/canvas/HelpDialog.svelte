@@ -17,8 +17,9 @@
       items: [
         { keys: [mod, 'K'], action: 'Command palette' },
         { keys: ['N'], action: 'New tile' },
-        { keys: ['Alt', '1–9'], action: 'Jump to tile' },
-        { keys: ['F'], action: 'Fit all tiles' },
+        { keys: ['Alt', 'Drag'], action: 'Move tile from anywhere' },
+        { keys: ['Alt', 'Right drag'], action: 'Resize from nearest corner' },
+        { keys: ['F'], action: 'Fit all tiles and groups' },
         { keys: ['+', '−'], action: 'Zoom in / out' },
         { keys: ['0'], action: 'Reset zoom' },
         { keys: ['Space', 'drag'], action: 'Pan' },
@@ -48,8 +49,18 @@
       items: [
         { keys: ['drag title'], action: 'Move (20px grid)' },
         { keys: ['drag edge'], action: 'Resize' },
+        { keys: ['Shift', 'click title'], action: 'Toggle multi-select' },
         { keys: ['Esc'], action: 'Deselect' },
         { keys: ['?'], action: 'This sheet' },
+      ],
+    },
+    {
+      title: 'Groups',
+      items: [
+        { keys: [mod, 'G'], action: 'Group selected / new frame' },
+        { keys: ['drag header'], action: 'Move frame and enclosed tiles' },
+        { keys: ['drag edge'], action: 'Resize frame' },
+        { keys: ['Del'], action: 'Remove selected frame, keep cards' },
       ],
     },
   ]

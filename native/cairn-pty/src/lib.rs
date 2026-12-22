@@ -259,12 +259,16 @@ impl PtySession {
     }
 
     #[napi]
-    pub fn write(&self, data: String) -> Result<()> {
+    pub fn write(&self, data: Either<String, Buffer>) -> Result<()> {
+        let bytes = match &data {
+            Either::A(text) => text.as_bytes(),
+            Either::B(buffer) => buffer.as_ref(),
+        };
         let mut writer = self
             .writer
             .lock()
             .map_err(|_| Error::from_reason("PTY writer lock poisoned"))?;
-        writer.write_all(data.as_bytes()).map_err(err)?;
+        writer.write_all(bytes).map_err(err)?;
         writer.flush().map_err(err)?;
         Ok(())
     }

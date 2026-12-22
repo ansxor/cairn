@@ -1,5 +1,8 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte'
   import type { ProjectState, Tile } from '../../../../packages/shared'
+  import { logSources } from '../../../../packages/shared/log'
+  import Button from '../design/Button.svelte'
   import TileContent from '../tiles/TileContent.svelte'
   import Icon from './Icon.svelte'
   import { TILE_HEADER_H, type Rect, type ResizeEdge } from './math'
@@ -11,12 +14,14 @@
     zoom: number
     focused: boolean
     selected: boolean
-    /** Alt+N jump number, shown while Alt is held. */
-    badge?: number | null
+    altHeld: boolean
     preview?: Rect | null
+    connectionTarget?: 'Source' | 'Connect' | 'Disconnect' | 'Offline'
+    onconnect: (tile: Tile, event?: PointerEvent) => void
     ondragstart: (event: PointerEvent, tile: Tile) => void
     onresizestart: (event: PointerEvent, tile: Tile, edge: ResizeEdge) => void
     onselect: (tile: Tile) => void
+    ontoggle: (tile: Tile) => void
     onfocus: (tile: Tile) => void
     onminimize: (tile: Tile) => void
     ondelete: (tile: Tile) => void
@@ -28,11 +33,14 @@
     zoom,
     focused,
     selected,
-    badge = null,
+    altHeld,
     preview = null,
+    connectionTarget,
+    onconnect,
     ondragstart,
     onresizestart,
     onselect,
+    ontoggle,
     onfocus,
     onminimize,
     ondelete,
@@ -41,21 +49,41 @@
   /** Below this zoom tile text is unreadable; overlay a counter-scaled label instead. */
   const FAR_ZOOM = 0.45
 
+  let agentHeader = $state<Snippet>()
   const meta = $derived(tileMeta(tile, project))
   const rect = $derived(preview ?? { x: tile.x, y: tile.y, w: tile.w, h: tile.h })
   const collapsed = $derived(tile.minimized !== 0 && !focused)
-  const far = $derived(!focused && zoom < FAR_ZOOM)
+  const far = $derived(!focused && !collapsed && zoom < FAR_ZOOM)
+  const chromeScale = $derived(focused || collapsed ? 1 : Math.min(1 / zoom, far ? 6 : 1.65))
   const frameStyle = $derived(
     `left:${rect.x}px;top:${rect.y}px;width:${rect.w}px;` +
       `height:${collapsed ? TILE_HEADER_H : rect.h}px;z-index:${tile.z_index + 1};` +
-      (far ? `--far-scale:${Math.min(1 / zoom, 5).toFixed(3)};` : ''),
+      `--chrome-scale:${Math.max(1, chromeScale)};--title-height:${TILE_HEADER_H}px;`,
   )
   const edges: ResizeEdge[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+
+  function altGesture(event: PointerEvent) {
+    if (focused || !event.altKey || (event.button !== 0 && event.button !== 2)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.button === 0) return ondragstart(event, tile)
+    if (collapsed) return
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    const north = event.clientY < box.top + box.height / 2
+    const west = event.clientX < box.left + box.width / 2
+    onresizestart(event, tile, north ? (west ? 'nw' : 'ne') : (west ? 'sw' : 'se'))
+  }
 
   function handleTitlePointerDown(event: PointerEvent): void {
     if (focused || event.button !== 0) return
     const target = event.target instanceof Element ? event.target : null
     if (target?.closest('button')) return
+    if (event.shiftKey) {
+      event.preventDefault()
+      event.stopPropagation()
+      ontoggle(tile)
+      return
+    }
     event.preventDefault()
     ondragstart(event, tile)
   }
@@ -79,7 +107,9 @@
 <section
   class={[
     'tile',
+    meta.mediaIcon && 'media',
     selected && 'selected',
+    !focused && altHeld && 'alt-drag',
     focused && 'focused',
     collapsed && 'minimized',
     preview !== null && 'dragging',
@@ -89,76 +119,93 @@
   data-tile-frame={tile.id}
   data-kind={tile.kind}
   aria-label={`${meta.label} tile`}
-  onpointerdown={() => onselect(tile)}
-  onfocusin={() => onselect(tile)}
+  onpointerdowncapture={altGesture}
+  oncontextmenucapture={event => {
+    if (!focused && event.altKey) { event.preventDefault(); event.stopPropagation() }
+  }}
+  onpointerdown={(event) => {
+    if (!event.defaultPrevented) onselect(tile)
+  }}
+  onfocusin={() => { if (!connectionTarget) onselect(tile) }}
 >
   <header
     class="titlebar"
     role="presentation"
-    title="Drag to move · double-click or Enter to focus"
+    title="Drag to move · Shift-click to multi-select · double-click or Enter to focus"
     onpointerdown={handleTitlePointerDown}
     ondblclick={handleTitleDoubleClick}
   >
-    {#if badge !== null}
-      <kbd class="badge" aria-hidden="true">{badge}</kbd>
+    <span class="kind-icon"><Icon name={meta.mediaIcon ?? tile.kind} size={14} /></span>
+    {#if tile.kind === 'agent' && agentHeader}
+      {@render agentHeader()}
     {:else}
-      <span class="kind-icon"><Icon name={tile.kind} size={14} /></span>
-    {/if}
-    <span class="tile-title" title={meta.label}>{meta.label}</span>
-    {#if meta.sub}
-      <span class="tile-sub" title={meta.sub}>{meta.sub}</span>
+      <span class="tile-title" title={meta.label}>{meta.label}</span>
+      {#if meta.sub}
+        <span class="tile-sub" title={meta.sub}>{meta.sub}</span>
+      {/if}
     {/if}
     <span class="tile-actions">
-      <button
-        type="button"
+      {#if !focused && (logSources[tile.kind] || tile.kind === 'page' || tile.kind === 'ticket' || tile.kind === 'artboard')}
+        <Button size="compact" variant="ghost" class="tile-btn connect-btn"
+          title="Click, then select an agent window · or drag to connect" aria-label="Connect to agent" aria-pressed={connectionTarget === 'Source'}
+          onpointerdown={event => onconnect(tile, event)} onclick={event => { if (!event.detail) onconnect(tile) }}>
+          <Icon name="link" size={14} />
+        </Button>
+      {/if}
+      <Button
+        size="compact"
+        variant="ghost"
         class="tile-btn"
         aria-label={collapsed ? 'Restore tile' : 'Minimize tile'}
         title={collapsed ? 'Restore' : 'Minimize'}
-        onclick={(event) => {
-          event.stopPropagation()
-          onminimize(tile)
-        }}
+        onclick={() => onminimize(tile)}
       >
-        <Icon name={collapsed ? 'expand' : 'collapse'} size={13} />
-      </button>
-      <button
-        type="button"
+        <Icon name={collapsed ? 'restore' : 'minus'} size={16} />
+      </Button>
+      <Button
+        size="compact"
+        variant="ghost"
         class="tile-btn"
         aria-label="Focus tile"
         title="Focus (Enter)"
-        onclick={(event) => {
-          event.stopPropagation()
-          onfocus(tile)
-        }}
+        onclick={() => onfocus(tile)}
       >
-        <Icon name="focus" size={12} />
-      </button>
-      <button
-        type="button"
+        <Icon name="focus" size={15} />
+      </Button>
+      <Button
+        size="compact"
+        variant="destructive"
         class="tile-btn close"
         aria-label="Remove tile from canvas"
         title="Remove from canvas"
-        onclick={(event) => {
-          event.stopPropagation()
-          ondelete(tile)
-        }}
+        onclick={() => ondelete(tile)}
       >
-        <Icon name="close" size={13} />
-      </button>
+        <Icon name="close" size={16} />
+      </Button>
     </span>
   </header>
 
-  <div class={['tile-body', collapsed && 'collapsed']}>
-    <TileContent {tile} {focused} zoom={focused ? 1 : zoom} />
+  <div class={['tile-body', collapsed && 'collapsed']} inert={far}>
+    <TileContent {tile} {focused} bind:agentHeader zoom={focused ? 1 : zoom} />
   </div>
 
-  {#if far && !collapsed}
-    <div class="far-label" aria-hidden="true">
+  {#if far}
+    <button
+      type="button"
+      class="far-label"
+      aria-label={`Focus ${meta.label}`}
+      title={`${meta.label} · Click to focus · Shift-click to select`}
+      onpointerdown={(event) => {
+        event.stopPropagation()
+        event.preventDefault()
+      }}
+      onclick={(event) => event.shiftKey ? ontoggle(tile) : onfocus(tile)}
+    >
       <span class="far-inner">
-        {#if badge !== null}<kbd class="badge">{badge}</kbd>{:else}<Icon name={tile.kind} size={16} />{/if}
+        <Icon name={meta.mediaIcon ?? tile.kind} size={19} />
         <span class="far-title">{meta.label}</span>
       </span>
-    </div>
+    </button>
   {/if}
 
   {#if !collapsed && !focused}
@@ -171,6 +218,13 @@
         onpointerdown={(event) => handleResizePointerDown(event, edge)}
       ></button>
     {/each}
+  {/if}
+  {#if connectionTarget && connectionTarget !== 'Source'}
+    <button type="button" class="connection-target" disabled={connectionTarget === 'Offline'}
+      aria-label={`${connectionTarget} · ${meta.label}`} title={connectionTarget === 'Offline' ? 'Start this agent first' : 'Click this window · Esc to cancel'}
+      onpointerdown={event => { event.preventDefault(); event.stopPropagation() }} onclick={() => onconnect(tile)}>
+      <span><Icon name="link" size={14} />{connectionTarget}</span>
+    </button>
   {/if}
 </section>
 
@@ -203,28 +257,62 @@
       var(--shadow-lift);
   }
 
+  .connection-target {
+    position: absolute;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    place-items: center;
+    background: color-mix(in oklab, var(--accent) 4%, transparent);
+    color: var(--accent);
+    border: 2px dashed currentColor;
+    border-radius: inherit;
+    padding: 0;
+    cursor: crosshair;
+    transition: background var(--dur-fast);
+  }
+  .connection-target span {
+    zoom: var(--chrome-scale);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 99px;
+    font-size: 12px;
+    font-weight: 550;
+    background: var(--surface-raised);
+    box-shadow: 0 0 0 1px var(--accent-line), var(--shadow-tile);
+  }
+  .connection-target:is(:hover, :focus-visible):enabled { background: var(--accent-soft); border-style: solid; }
+  .connection-target:is(:hover, :focus-visible):enabled span { background: var(--accent); color: var(--on-accent); }
+  .connection-target:disabled { color: var(--muted); border-color: var(--border); background: transparent; cursor: not-allowed; }
+
   .tile.dragging {
     transition: none;
     box-shadow:
       0 0 0 1px var(--accent-line),
-      0 34px 70px -24px rgb(0 0 0 / 0.95);
+      var(--shadow-drag);
   }
 
   .titlebar {
     flex: none;
-    height: 34px;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 0 4px 0 11px;
-    border-bottom: 1px solid var(--border-faint);
+    gap: 7px;
+    height: var(--title-height);
+    padding: 0 4px 0 9px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in oklab, var(--surface) 70%, var(--surface-2));
     cursor: grab;
     user-select: none;
     touch-action: none;
+    zoom: var(--chrome-scale);
+    container-type: inline-size;
   }
 
   .tile.minimized .titlebar {
-    border-bottom-color: transparent;
+    height: 100%;
+    border: 0;
   }
 
   .titlebar:active {
@@ -232,51 +320,39 @@
   }
 
   .kind-icon {
-    display: inline-flex;
-    color: var(--faint);
     flex: none;
-    transition: color var(--dur) var(--ease-out);
+    display: grid;
+    place-items: center;
+    color: var(--muted);
   }
 
-  .tile.selected .kind-icon {
-    color: var(--accent);
-  }
+  .tile.selected .kind-icon { color: var(--accent); }
+  .tile-actions :global(.btn) { --button-height: 24px; }
+  .tile-actions :global(.connect-btn) { cursor: crosshair; touch-action: none; }
+  .tile-actions :global(svg) { width: 14px; height: 14px; }
 
-  .badge {
-    flex: none;
-    min-width: 18px;
-    padding: 3px 4px;
-    color: var(--text);
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
-  }
+  .tile.alt-drag { cursor: move; }
+  .tile.alt-drag > * { pointer-events: none; }
 
-  .tile-title {
-    flex: 0 1 auto;
+  .tile-title,
+  .tile-sub {
     min-width: 0;
-    font-size: var(--fs-sm);
-    font-weight: 550;
-    color: var(--text-2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    transition: color var(--dur) var(--ease-out);
   }
 
-  .tile.selected .tile-title,
-  .tile:hover .tile-title {
+  .tile-title {
+    font-size: var(--fs-sm);
+    font-weight: 580;
+    letter-spacing: -0.01em;
     color: var(--text);
   }
 
   .tile-sub {
     flex: 1 1 0;
-    min-width: 0;
-    font-family: var(--mono);
-    font-size: var(--fs-2xs);
-    color: var(--faint);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    font-size: var(--fs-xs);
+    color: var(--muted);
   }
 
   .tile-actions {
@@ -285,64 +361,49 @@
     gap: 1px;
     flex: none;
     margin-left: auto;
-    opacity: 0;
-    transition: opacity var(--dur) var(--ease-out);
   }
 
-  .tile:hover .tile-actions,
-  .tile.selected .tile-actions,
-  .tile-actions:focus-within {
-    opacity: 1;
+  .media .tile-sub {
+    flex: none;
+    font-variant-numeric: tabular-nums;
   }
 
-  @media (hover: none) {
-    .tile-actions {
-      opacity: 1;
+  @container (max-width: 340px) {
+    .tile:not(.media) .tile-sub {
+      display: none;
     }
   }
 
-  .tile-btn {
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border-radius: var(--r-sm);
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    display: grid;
-    place-items: center;
-  }
+  @container (max-width: 230px) {
+    .tile-actions :global(.btn) {
+      --button-height: 23px;
+    }
 
-  .tile-btn:hover {
-    background: var(--hover);
-    color: var(--text);
-  }
-
-  .tile-btn.close:hover {
-    background: var(--danger-soft);
-    color: var(--danger);
+    .kind-icon,
+    .media .tile-sub {
+      display: none;
+    }
   }
 
   .tile-body {
-    position: absolute;
-    top: 34px;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    flex: 1;
+    min-height: 0;
     overflow: hidden;
     background: var(--surface);
   }
 
-  .tile-body.collapsed {
+  .tile-body.collapsed,
+  .tile.far .titlebar {
     display: none;
   }
 
-  .tile.far .tile-body {
-    opacity: 0.22;
+  .tile.far {
+    border-radius: calc(var(--r-lg) * var(--chrome-scale));
+    border-width: calc(1px * var(--chrome-scale));
   }
 
-  .tile.far .titlebar {
-    visibility: hidden;
+  .tile.far .tile-body {
+    opacity: 0.12;
   }
 
   .far-label {
@@ -350,31 +411,39 @@
     inset: 0;
     display: grid;
     place-items: center;
-    padding: 12px;
-    pointer-events: none;
+    padding: 0;
+    border: 0;
+    background: transparent;
     overflow: hidden;
+    zoom: var(--chrome-scale);
   }
 
   .far-inner {
-    display: inline-flex;
+    display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 8px;
-    max-width: calc(100% / var(--far-scale, 1));
-    transform: scale(var(--far-scale, 1));
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    padding: 4px;
     color: var(--text);
-    font-size: var(--fs-md);
+    font-size: var(--fs-sm);
     font-weight: 600;
-    white-space: nowrap;
+    line-height: 1.2;
   }
 
+  .far-label:hover .far-inner,
   .tile.selected .far-inner {
     color: var(--accent);
   }
 
   .far-title {
-    min-width: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .resize-handle {
@@ -470,10 +539,9 @@
   }
 
   .tile.focused {
-    position: fixed !important;
     inset: 0 !important;
-    width: 100vw !important;
-    height: 100dvh !important;
+    width: 100% !important;
+    height: 100% !important;
     z-index: var(--z-focus) !important;
     border: 0 !important;
     border-radius: 0 !important;
@@ -482,13 +550,14 @@
     background: var(--bg);
   }
 
-  .tile.focused .titlebar,
+  .tile.focused:is([data-kind=agent], .media) .titlebar { cursor: default; }
+  .tile.focused:not([data-kind=agent], .media) .titlebar,
+  .tile.focused .tile-actions,
   .tile.focused .resize-handle {
     display: none;
   }
 
   .tile.focused .tile-body {
-    top: 0;
     background: var(--bg);
   }
 </style>

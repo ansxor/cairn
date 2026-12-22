@@ -1,8 +1,33 @@
+<script module lang="ts">
+  type MermaidApi = (typeof import('mermaid'))['default']
+  let mermaidSeq = 0
+  let mermaidPromise: Promise<MermaidApi> | null = null
+
+  function getMermaid(): Promise<MermaidApi> {
+    if (!mermaidPromise) {
+      mermaidPromise = (async () => {
+        const mod = await import('mermaid')
+        const api = mod.default
+        api.initialize({ startOnLoad: false, securityLevel: 'strict' })
+        return api
+      })()
+      mermaidPromise.catch(() => {
+        mermaidPromise = null
+      })
+    }
+    return mermaidPromise
+  }
+</script>
+
 <script lang="ts">
   import DOMPurify from 'dompurify'
+  import { onDestroy } from 'svelte'
   import type { Page, PageKind, PageView, Tile } from '../../../../packages/shared'
-  import { MERMAID_THEME_VARIABLES } from '../design/palette'
+  import { readMermaidThemeConfig, type ThemeMode } from '../design/palette'
+  import { theme } from '../design/theme'
   import { state as projectState, api, openRef, refresh } from '../store'
+  import MarkdownEditor from './MarkdownEditor.svelte'
+  import { MarkdownDraft } from './markdownDraft'
   import { errorText } from './util'
 
   interface Props {
@@ -33,34 +58,16 @@
   let editKind = $state<PageKind>('markdown')
   let editBody = $state('')
   let editSummary = $state('')
-  let bodyEl = $state<HTMLElement | null>(null)
+  let editor = $state<MarkdownEditor>()
+  let sourceMode = $state(false)
+  let draft = $state.raw<MarkdownDraft>()
+  const markdown = $derived(view?.page.kind === 'markdown')
+  const live = $derived(markdown && !sourceMode)
+  const modeLabel = $derived(live ? 'Edit Markdown source' : 'Live preview')
   let loadedRev = $state(-1)
 
-  const counters = { page: 0, mermaid: 0 }
+  const counters = { page: 0 }
   const ui = { slug: '', failedKey: '' }
-
-  type MermaidApi = (typeof import('mermaid'))['default']
-  let mermaidPromise: Promise<MermaidApi> | null = null
-
-  async function getMermaid(): Promise<MermaidApi> {
-    if (!mermaidPromise) {
-      mermaidPromise = (async () => {
-        const mod = await import('mermaid')
-        const api = mod.default
-        api.initialize({
-          startOnLoad: false,
-          theme: 'dark',
-          securityLevel: 'strict',
-          themeVariables: { ...MERMAID_THEME_VARIABLES },
-        })
-        return api
-      })()
-      mermaidPromise.catch(() => {
-        mermaidPromise = null
-      })
-    }
-    return mermaidPromise
-  }
 
   function metaRevKey(slug: string): string {
     const meta = $projectState?.pages.find((page) => page.slug === slug)
@@ -76,6 +83,22 @@
       if (seq !== counters.page || tile.target_ref !== slug) return
       view = result
       loadedRev = result.page.rev
+      if (result.page.kind === 'markdown') {
+        editBody = result.page.body
+        const session = new MarkdownDraft(result.page, (page, pending) => {
+          if (draft !== session || !view) return
+          view = { ...view, page }
+          loadedRev = page.rev
+          editing = pending
+          editError = ''
+        }, err => {
+          if (draft === session) editError = errorText(err)
+        })
+        draft = session
+      } else {
+        draft = undefined
+        sourceMode = false
+      }
       ui.failedKey = ''
       error = ''
       if (result.page.kind === 'html_widget' || result.page.kind === 'artboard') {
@@ -98,11 +121,14 @@
     const meta = $projectState?.pages.find((page) => page.slug === slug)
     const metaRev = meta?.rev
     if (ui.slug !== slug) {
+      void draft?.flush()
+      draft = undefined
       ui.slug = slug
       ui.failedKey = ''
       view = null
       html = ''
       editing = false
+      sourceMode = false
       editError = ''
       loadedRev = -1
       error = ''
@@ -126,8 +152,7 @@
     void loadPage(slug, key)
   })
 
-  async function enhanceBody(root: HTMLElement): Promise<void> {
-    const seq = counters.page
+  function enhanceBody(root: HTMLElement) {
     for (const chip of Array.from(root.querySelectorAll<HTMLElement>('[data-ref]'))) {
       chip.classList.add('crosslink-chip')
       if (!(chip instanceof HTMLAnchorElement) && !(chip instanceof HTMLButtonElement)) {
@@ -147,47 +172,79 @@
       img.decoding = 'async'
       if (!img.alt) img.alt = 'Embedded image'
     }
-    const nodes = Array.from(root.querySelectorAll<HTMLElement>('pre.mermaid:not([data-cairn-rendered])'))
-    if (nodes.length === 0) return
+    const found: Array<{ node: HTMLElement; source: string }> = []
+    for (const node of Array.from(root.querySelectorAll<HTMLElement>('pre.mermaid'))) {
+      const source = (node.textContent ?? '').trim()
+      if (source) found.push({ node, source })
+    }
+    if (!found.length) return
+    let generation = 0
+    const unsubscribe = theme.subscribe(mode => {
+      const current = ++generation
+      void renderDiagrams(found, mode, () => current !== generation)
+    })
+    return () => {
+      generation++
+      unsubscribe()
+    }
+  }
+
+  async function renderMermaidNode(
+    mermaid: MermaidApi,
+    node: HTMLElement,
+    source: string,
+    mode: ThemeMode,
+    isStale: () => boolean,
+  ): Promise<void> {
+    try {
+      const id = `cairn-mermaid-${++mermaidSeq}`
+      const result = await mermaid.render(id, source, { config: readMermaidThemeConfig(mode) })
+      if (isStale()) return
+      node.classList.remove('mermaid', 'mermaid-error')
+      node.classList.add('mermaid-rendered')
+      node.innerHTML = result.svg
+      result.bindFunctions?.(node)
+    } catch (err) {
+      if (isStale()) return
+      node.classList.remove('mermaid', 'mermaid-rendered')
+      node.classList.add('mermaid-error')
+      node.textContent = `Diagram error: ${errorText(err)}\n\n${source}`
+    }
+  }
+
+  async function renderDiagrams(
+    items: Array<{ node: HTMLElement; source: string }>,
+    mode: ThemeMode,
+    isStale: () => boolean,
+  ): Promise<void> {
     let mermaid: MermaidApi
     try {
       mermaid = await getMermaid()
     } catch (err) {
-      for (const node of nodes) node.textContent = `Unable to load Mermaid: ${errorText(err)}`
+      if (isStale()) return
+      for (const { node } of items) {
+        if (node.classList.contains('mermaid')) {
+          node.textContent = `Unable to load Mermaid: ${errorText(err)}`
+        }
+      }
       return
     }
-    for (const node of nodes) {
-      if (seq !== counters.page) return
-      node.dataset.cairnRendered = '1'
-      const code = (node.textContent ?? '').trim()
-      if (!code) continue
-      try {
-        const id = `cairn-mermaid-${++counters.mermaid}`
-        const result = await mermaid.render(id, code)
-        if (seq !== counters.page) return
-        node.classList.remove('mermaid')
-        node.classList.add('mermaid-rendered')
-        node.innerHTML = result.svg
-        result.bindFunctions?.(node)
-      } catch (err) {
-        if (seq !== counters.page) return
-        node.classList.add('mermaid-error')
-        node.textContent = `Diagram error: ${errorText(err)}\n\n${code}`
-      }
+    if (isStale()) return
+    for (const { node, source } of items) {
+      if (isStale()) return
+      await renderMermaidNode(mermaid, node, source, mode, isStale)
     }
   }
 
-  $effect(() => {
-    const el = bodyEl
-    const source = html
-    const isEditing = editing
-    if (isEditing || !el || !source) return
-    void source
-    void enhanceBody(el)
-  })
+  function stopLoading() {
+    if (!loading) return
+    counters.page++
+    loading = false
+  }
 
   function startEdit(): void {
-    if (!view) return
+    if (!view || editing) return
+    stopLoading()
     editTitle = view.page.title
     editKind = view.page.kind
     editBody = view.page.body
@@ -198,11 +255,46 @@
 
   function cancelEdit(): void {
     editing = false
+    sourceMode = false
     editError = ''
   }
 
+  function markdownChanged(read: () => string) {
+    stopLoading()
+    editing = true
+    draft?.change(read)
+  }
+
+  function flushMarkdown() {
+    void draft?.flush()
+  }
+
+  onDestroy(flushMarkdown)
+
+  function toggleSource() {
+    if (editor) editBody = editor.value()
+    sourceMode = !sourceMode
+    flushMarkdown()
+  }
+
+  function saveShortcut(node: HTMLElement) {
+    function keydown(event: KeyboardEvent) {
+      if ((!markdown && !editing) || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return
+      event.preventDefault()
+      if (markdown) flushMarkdown()
+      else void saveEdit()
+    }
+    node.addEventListener('keydown', keydown)
+    node.addEventListener('focusout', flushMarkdown)
+    return () => {
+      node.removeEventListener('keydown', keydown)
+      node.removeEventListener('focusout', flushMarkdown)
+    }
+  }
+
   async function saveEdit(): Promise<void> {
-    if (!view || saving) return
+    if (!view || !editTitle.trim() || saving) return
+    const current = view
     saving = true
     editError = ''
     try {
@@ -215,12 +307,13 @@
         expected_rev: view.page.rev,
         author: 'human',
       })
-      editing = false
-      ui.failedKey = ''
-      await refresh()
+      if (view !== current) return
       await loadPage(saved.slug, metaRevKey(saved.slug))
+      if (tile.target_ref !== saved.slug) return
+      cancelEdit()
+      await refresh()
     } catch (err) {
-      editError = errorText(err)
+      if (view === current) editError = errorText(err)
     } finally {
       saving = false
     }
@@ -274,7 +367,22 @@
   }
 </script>
 
-<div class="page-tile {focused ? 'is-focused' : ''}" data-page={tile.target_ref}>
+<svelte:window onblur={flushMarkdown} onpagehide={flushMarkdown} />
+
+<div class="page-tile {focused ? 'is-focused' : ''}" data-page={tile.target_ref} {@attach saveShortcut}>
+  {#if markdown}
+    <div class="live-actions">
+      <button type="button" class="source-toggle" title={modeLabel} aria-label={modeLabel} onclick={toggleSource}>
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          {#if live}
+            <path d="m4.5 4-3.5 4 3.5 4M11.5 4 15 8l-3.5 4M9.5 2 6.5 14"/>
+          {:else}
+            <path d="M1 3q3-1.5 7 .5 4-2 7-.5v10q-3-1.5-7 .5-4-2-7-.5ZM8 3.5v10"/>
+          {/if}
+        </svg>
+      </button>
+    </div>
+  {:else}
   <header class="tile-head">
     <div class="title-wrap">
       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -296,8 +404,22 @@
       {/if}
     </div>
   </header>
+  {/if}
 
-  {#if editing && view}
+  {#if editError}
+    <div class="banner error" role="alert">
+      <span>{editError}</span>
+      {#if markdown}<button type="button" class="btn subtler" onclick={flushMarkdown}>Retry</button>{/if}
+    </div>
+  {/if}
+  {#if markdown && sourceMode}
+    <textarea class="source-body" aria-label="Markdown source" spellcheck="false" value={editBody}
+      oninput={event => {
+        const value = event.currentTarget.value
+        editBody = value
+        markdownChanged(() => value)
+      }}></textarea>
+  {:else if editing && view && !markdown}
     <form
       class="edit-form"
       onsubmit={(event) => {
@@ -305,17 +427,14 @@
         void saveEdit()
       }}
     >
-      {#if editError}
-        <div class="banner error" role="alert">{editError}</div>
-      {/if}
       <label class="field">
         <span class="field-label">Title</span>
-        <input type="text" bind:value={editTitle} autocomplete="off" />
+        <input type="text" bind:value={editTitle} autocomplete="off" disabled={saving} />
       </label>
       <div class="field-row">
         <label class="field">
           <span class="field-label">Kind</span>
-          <select bind:value={editKind}>
+          <select bind:value={editKind} disabled={saving}>
             {#each PAGE_KINDS as kind (kind)}
               <option value={kind}>{KIND_LABEL[kind]}</option>
             {/each}
@@ -323,7 +442,7 @@
         </label>
         <label class="field grow">
           <span class="field-label">Summary</span>
-          <input type="text" bind:value={editSummary} placeholder="What changed? (optional)" autocomplete="off" />
+          <input type="text" bind:value={editSummary} placeholder="What changed? (optional)" autocomplete="off" disabled={saving} />
         </label>
       </div>
       <label class="field grow">
@@ -334,7 +453,7 @@
           {#if editKind === 'html_widget'}— HTML for the sandboxed iframe{/if}
           {#if editKind === 'artboard'}— Artboard JSON (normally edited in an Artboard tile){/if}
         </span>
-        <textarea bind:value={editBody} spellcheck="false"></textarea>
+        <textarea bind:value={editBody} spellcheck="false" disabled={saving}></textarea>
       </label>
     </form>
   {:else if view}
@@ -345,7 +464,14 @@
           <button type="button" class="btn subtler" onclick={retryLoad}>Retry</button>
         </div>
       {/if}
-      {#if view.page.kind === 'html_widget'}
+      {#if live}
+        <article class="page-body prose live" {@attach attachBodyLinks}>
+          {#key draft}
+            <MarkdownEditor bind:this={editor} source={editBody}
+              {html} change={markdownChanged} enhance={enhanceBody} />
+          {/key}
+        </article>
+      {:else if view.page.kind === 'html_widget'}
         <div class="sandbox-wrap">
           <iframe
             class="sandbox-frame"
@@ -360,7 +486,9 @@
           <pre class="raw-json">{view.page.body}</pre>
         </div>
       {:else}
-        <article class="page-body prose" bind:this={bodyEl} {@attach attachBodyLinks}>{@html html}</article>
+        {#key html}
+          <article class="page-body prose" {@attach attachBodyLinks} {@attach enhanceBody}>{@html html}</article>
+        {/key}
       {/if}
       {#if view.backlinks.length > 0}
         <footer class="backlinks">
@@ -393,6 +521,7 @@
 
 <style>
   .page-tile {
+    position: relative;
     height: 100%;
     width: 100%;
     min-width: 0;
@@ -403,6 +532,51 @@
     background: var(--surface);
     color: var(--text);
   }
+
+  .live-actions {
+    position: absolute;
+    bottom: 8px;
+    right: 12px;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--surface);
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .page-tile:hover .live-actions,
+  .page-tile:focus-within .live-actions { opacity: 1; }
+
+  .source-body {
+    flex: 1;
+    resize: none;
+    background: transparent;
+    padding: 18px 22px 52px;
+    border: none;
+    font: 13px/1.6 ui-monospace, monospace;
+    tab-size: 2;
+  }
+
+  .source-body:focus-visible { outline: none; }
+
+  .source-toggle {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+
+  .source-toggle:hover { color: var(--text); background: var(--hover); }
 
   .tile-head {
     flex: none;
@@ -664,6 +838,15 @@
     overflow-wrap: anywhere;
   }
 
+  .page-body.live {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    padding: 18px 22px 52px;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+
   .prose :global(h1),
   .prose :global(h2),
   .prose :global(h3),
@@ -675,10 +858,9 @@
   }
 
   .prose :global(h1) {
-    font-size: 1.55em;
+    font-size: 1.65em;
+    letter-spacing: -.025em;
     margin-top: 0.2em;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 0.25em;
   }
 
   .prose :global(h2) {
@@ -728,6 +910,24 @@
     text-decoration: none;
     cursor: pointer;
     vertical-align: baseline;
+  }
+
+  .live :global(a.crosslink-chip) {
+    display: inline;
+    font-size: inherit;
+    border: none;
+    padding: 0;
+    margin: 0;
+    background: transparent;
+    color: var(--accent);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--accent) 40%, transparent);
+    text-underline-offset: .16em;
+  }
+
+  .live :global(ul),
+  .live :global(ol) {
+    padding-left: 1.5em;
   }
 
   .prose :global([data-ref]:hover),

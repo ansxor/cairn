@@ -1,6 +1,6 @@
 import { Effect, FileSystem, Path } from 'effect'
 import type { Hub } from '../core'
-import type { Asset, Page } from '../shared'
+import type { ArtifactEntry, Asset, Page } from '../shared'
 import { assetPath, runWikiEffect } from './assets'
 import { WikiIOError } from './errors'
 import { escapeHtml } from './links'
@@ -41,7 +41,26 @@ function mapIo<A, E>(operation: string, target: string, effect: Effect.Effect<A,
   })
 }
 
-function exportIndexHtml(hub: Hub): string {
+function exportedAssetName(source: string, asset: Asset): string {
+  return `${asset.id}.${source.slice(source.lastIndexOf('.') + 1)}`
+}
+
+function artifactTree(hub: Hub, entries: ArtifactEntry[]): string {
+  const children = Map.groupBy(entries, (entry) => entry.parent_id)
+  function render(parentId: string | null): string {
+    const items = children.get(parentId)
+    if (!items) return ''
+    return '<ul>' + items.map(({ id, name, asset }) => {
+      const label = escapeHtml(name)
+      if (!asset) return `<li>${label}/${render(id)}`
+      const file = exportedAssetName(assetPath(hub, asset), asset)
+      return `<li><a href=assets/${encodeURIComponent(file)} download="${label}">${label}</a> <code>art://${escapeHtml(id)}</code>`
+    }).join('\n') + '</ul>'
+  }
+  return render(null)
+}
+
+function exportIndexHtml(hub: Hub, artifacts: ArtifactEntry[]): string {
   const pages = hub.pages()
     .map((page) => {
       const href = `rendered/${slugSegments(page.slug).join('/')}.html`
@@ -61,6 +80,7 @@ function exportIndexHtml(hub: Hub): string {
     '</head>\n<body>\n' +
     '<h1>Cairn project export</h1>\n' +
     `<h2>Pages</h2>\n<ul>\n${pages}\n</ul>\n` +
+    `<h2>Artifacts</h2>\n${artifactTree(hub, artifacts)}\n` +
     `<h2>Tickets</h2>\n<table><thead><tr><th>ID</th><th>Status</th><th>Title</th></tr></thead><tbody>\n${tickets}\n</tbody></table>\n` +
     '</body>\n</html>\n'
   )
@@ -118,14 +138,15 @@ export async function exportProject(hub: Hub, directory: string): Promise<void> 
       { concurrency: 4 },
     )
 
-    const assets: ReadonlyArray<Asset> = hub.assets()
+    const artifacts = hub.artifacts()
+    const assets: Asset[] = []
+    for (const entry of artifacts) if (entry.asset) assets.push(entry.asset)
     yield* Effect.forEach(
       assets,
       (asset) =>
         Effect.gen(function* () {
           const source = assetPath(hub, asset)
-          const ext = source.slice(source.lastIndexOf('.') + 1)
-          const target = path.join(assetsDir, `${asset.id}.${ext}`)
+          const target = path.join(assetsDir, exportedAssetName(source, asset))
           yield* mapIo('exportProject', target, fs.copyFile(source, target))
         }),
       { concurrency: 4 },
@@ -139,6 +160,7 @@ export async function exportProject(hub: Hub, directory: string): Promise<void> 
       tickets: hub.tickets(),
       timeline: hub.timeline(),
       assets,
+      artifacts,
       workstreams: hub.workstreams(),
     }
     const indexPath = path.join(root, 'index.json')
@@ -154,7 +176,7 @@ export async function exportProject(hub: Hub, directory: string): Promise<void> 
       fs.writeFileString(path.join(root, 'timeline.json'), JSON.stringify(snapshot.timeline, null, 2) + '\n'),
     )
     const indexHtmlPath = path.join(root, 'index.html')
-    yield* mapIo('exportProject', indexHtmlPath, fs.writeFileString(indexHtmlPath, exportIndexHtml(hub)))
+    yield* mapIo('exportProject', indexHtmlPath, fs.writeFileString(indexHtmlPath, exportIndexHtml(hub, artifacts)))
   })
   await runWikiEffect(program)
 }

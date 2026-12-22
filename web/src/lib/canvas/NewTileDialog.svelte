@@ -1,9 +1,12 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
+  import Button from '../design/Button.svelte'
+  import Modal from '../design/Modal.svelte'
   import { get } from 'svelte/store'
   import type {
     Backend,
     Driver,
+    Page,
     ProjectState,
     Spawn,
     Tile,
@@ -11,20 +14,34 @@
     Workstream,
   } from '../../../../packages/shared'
   import { api, createTile, errorMessage, refresh, state as projectState } from '../store'
+  import { emptyArtboard, serializeArtboard } from '../tiles/artboard'
+  import { qcsRoom } from '../tiles/qcs'
   import Icon from './Icon.svelte'
   import { TILE_KINDS } from './model'
   import { pageSlug, ticketNumber } from './refs'
 
   interface Props {
     project: ProjectState
+    initialKind: CreationKind
     onclose: () => void
     oncreated: (tile: Tile, options: { focus: boolean }) => void
   }
 
-  let { project, onclose, oncreated }: Props = $props()
+  let { project, initialKind, onclose, oncreated }: Props = $props()
 
-  let selectedKind = $state<TileKind>('agent')
+  type CreationKind = TileKind | 'drawing'
+  const choices = [
+    ...TILE_KINDS.map((info, index) => ({ ...info, key: info.kind === 'qcs' ? 'Q' : String(index + 1) })),
+    {
+      kind: 'drawing',
+      label: 'Drawing',
+      description: 'Create a blank artboard and open it ready to draw.',
+      key: 'D',
+    } as const,
+  ]
+  let selectedKind = $state<CreationKind>('agent')
   let target = $state('')
+  let qcsOrigin = $state('https://qcs.shsbs.xyz')
   let driver = $state<Driver>('omp-rpc-ui')
   let cmd = $state('')
   let prompt = $state('')
@@ -33,11 +50,9 @@
   let workstreamId = $state('')
   let busy = $state(false)
   let error = $state<string | null>(null)
-  let dialogEl = $state<HTMLDivElement | null>(null)
-
-  const selectedInfo = $derived(
-    TILE_KINDS.find((entry) => entry.kind === selectedKind) ?? TILE_KINDS[0],
-  )
+  let kindList: HTMLDivElement
+  let fields: HTMLDivElement
+  const selectedInfo = $derived(choices.find((info) => info.kind === selectedKind)!)
   const spawnWorkstreams = $derived(
     project.workstreams.filter((ws) => ws.status === 'active' || ws.status === 'ready'),
   )
@@ -58,8 +73,19 @@
     ),
   )
 
-  function suggestTarget(kind: TileKind): string {
+  function uniqueDrawingSlug(): string {
+    const used = new Set(project.pages.map((page) => page.slug))
+    for (let index = 1; index < 10000; index++) {
+      const slug = `drawing-${index}`
+      if (!used.has(slug)) return slug
+    }
+    return `drawing-${Date.now().toString(36)}`
+  }
+
+  function suggestTarget(kind: CreationKind): string {
     switch (kind) {
+      case 'drawing':
+        return uniqueDrawingSlug()
       case 'page':
         return (
           project.pages.find((page) => page.kind !== 'artboard')?.slug ??
@@ -90,8 +116,9 @@
     }
   }
 
-  function selectKind(kind: TileKind): void {
-    if (kind === selectedKind) return
+  function selectKind(kind: CreationKind): void {
+    if (busy || kind === selectedKind) return
+    fields.scrollTop = 0
     selectedKind = kind
     error = null
     target = suggestTarget(kind)
@@ -99,8 +126,20 @@
     else if (kind === 'agent' && driver === 'pty') driver = 'omp-rpc-ui'
   }
 
-  function normalizeStaticTarget(kind: TileKind, raw: string): string {
+  onMount(() => {
+    selectKind(initialKind)
+    void tick().then(() => {
+      kindList.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      fields.querySelector<HTMLElement>('textarea, input:not(details input), select')?.focus()
+    })
+  })
+
+  function normalizeStaticTarget(kind: CreationKind, raw: string): string {
     const trimmed = raw.trim()
+    if (kind === 'qcs') {
+      const id = /(?:^#?|[?#~]page\/)([1-9]\d*)(?:[?&#~].*)?$/.exec(trimmed)?.[1]
+      return id ? `${qcsOrigin.trim().replace(/\/$/, '')}/${id}` : ''
+    }
     if (kind === 'ticket_board') return ''
     if (kind === 'timeline') return 'all'
     if (kind === 'board') {
@@ -108,11 +147,19 @@
       return channel.startsWith('#') ? channel : `#${channel}`
     }
     if (kind === 'ticket') return ticketNumber(trimmed)
-    if (kind === 'page' || kind === 'artboard') return pageSlug(trimmed)
+    if (kind === 'page' || kind === 'artboard' || kind === 'drawing') return pageSlug(trimmed)
     return trimmed
   }
 
-  function validateTarget(kind: TileKind, ref: string): string | null {
+  function validateTarget(kind: CreationKind, ref: string): string | null {
+    if (kind === 'qcs' && !qcsRoom(ref)) return 'Enter a numeric room ID or SBS2 page link and a ContentAPI origin without a path.'
+    if (kind === 'drawing') {
+      if (!ref) return 'Enter a slug for the new drawing page.'
+      if (project.pages.some((page) => page.slug === ref)) {
+        return `A page with slug "${ref}" already exists. Choose a different slug.`
+      }
+      return null
+    }
     if (kind === 'page' || kind === 'artboard') {
       if (!ref) return 'Enter a page slug or pick a page from the list.'
       return null
@@ -129,8 +176,39 @@
     return null
   }
 
+  async function createDrawing(): Promise<void> {
+    if (busy) return
+    const slug = normalizeStaticTarget('drawing', target)
+    const validation = validateTarget('drawing', slug)
+    if (validation) {
+      error = validation
+      return
+    }
+    busy = true
+    error = null
+    try {
+      const page = await api<Page>('/api/page', 'POST', {
+        slug,
+        title: slug,
+        kind: 'artboard',
+        body: serializeArtboard(emptyArtboard()),
+        summary: 'Create drawing',
+        author: 'human',
+        expected_rev: 0,
+      })
+      await refresh()
+      const tile = await createTile('artboard', page.slug)
+      busy = false
+      oncreated(tile, { focus: true })
+    } catch (err) {
+      error = errorMessage(err)
+      busy = false
+    }
+  }
+
   async function addStaticTile(): Promise<void> {
     if (busy) return
+    if (selectedKind === 'drawing' || selectedKind === 'agent' || selectedKind === 'terminal') return
     const finalRef = normalizeStaticTarget(selectedKind, target)
     const validation = validateTarget(selectedKind, finalRef)
     if (validation) {
@@ -188,170 +266,140 @@
   function handleSubmit(event: SubmitEvent): void {
     event.preventDefault()
     if (busy) return
-    if (selectedKind === 'agent' || selectedKind === 'terminal') {
+    if (selectedKind === 'drawing') {
+      void createDrawing()
+    } else if (selectedKind === 'agent' || selectedKind === 'terminal') {
       void spawnTile(selectedKind)
     } else {
       void addStaticTile()
     }
   }
 
-  onMount(() => {
-    dialogEl?.focus()
-  })
-
   function handleKindKeys(event: KeyboardEvent): void {
-    if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return
+    if (busy || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented || event.isComposing) return
     const target = event.target instanceof Element ? event.target : null
     if (target?.closest('input, textarea, select, [contenteditable]')) return
-    const index = TILE_KINDS.findIndex((info) => info.kind === selectedKind)
-    let next = -1
-    if (event.key === 'ArrowDown' || event.key === 'j') next = (index + 1) % TILE_KINDS.length
-    else if (event.key === 'ArrowUp' || event.key === 'k') next = (index - 1 + TILE_KINDS.length) % TILE_KINDS.length
-    else if (/^[1-9]$/.test(event.key)) next = Number(event.key) - 1
-    const info = TILE_KINDS[next]
-    if (!info) return
+    const index = choices.indexOf(selectedInfo)
+    const key = event.key
+    const next = key === 'ArrowDown' || key === 'j'
+      ? choices[(index + 1) % choices.length]
+      : key === 'ArrowUp' || key === 'k'
+        ? choices[(index + choices.length - 1) % choices.length]
+        : choices.find((info) => info.key === key.toUpperCase())
+    if (!next) return
     event.preventDefault()
-    selectKind(info.kind)
+    selectKind(next.kind)
+    void tick().then(() => kindList.querySelector<HTMLButtonElement>('.active')?.focus())
   }
 </script>
 
 <svelte:window onkeydown={handleKindKeys} />
 
-<button
-  type="button"
-  class="modal-backdrop"
-  aria-label="Close new tile dialog"
-  onclick={onclose}
-></button>
-
-<div class="modal-shell">
-  <div
-    class="dialog"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="new-tile-heading"
-    tabindex="-1"
-    bind:this={dialogEl}
-  >
+<Modal label="New tile" {onclose}>
+  <div class="dialog">
     <header class="dialog-head">
-      <div>
-        <h2 id="new-tile-heading" class="dialog-title">New tile</h2>
-        <p class="dialog-sub">Add a view to the canvas or spawn a new workstream.</p>
-      </div>
-      <button
-        type="button"
-        class="close-btn"
-        aria-label="Close new tile dialog"
-        onclick={onclose}
-      >
-        <Icon name="close" size={15} />
-      </button>
+      <h2 id="new-tile-heading" class="dialog-title">New {selectedInfo.label.toLowerCase()}</h2>
+      <Button variant="ghost" size="compact" class="close-btn" aria-label="Close new tile dialog" onclick={onclose}>
+        <Icon name="close" size={17} />
+      </Button>
     </header>
 
     <div class="dialog-body">
-      <div class="kind-panel">
-        <span class="panel-label">Tile kind</span>
-        <div class="kind-list" role="group" aria-label="Tile kind">
-          {#each TILE_KINDS as info, index (info.kind)}
-            <button
-              type="button"
-              class={['kind-btn', selectedKind === info.kind ? 'active' : '']}
-              aria-pressed={selectedKind === info.kind}
-              onclick={() => selectKind(info.kind)}
-            >
-              <span class="kind-icon"><Icon name={info.kind} size={16} /></span>
-              <span class="kind-text">
-                <span class="kind-name">{info.label}</span>
-                <span class="kind-desc">{info.description}</span>
-              </span>
-              <kbd class="kind-key" aria-hidden="true">{index + 1}</kbd>
-            </button>
-          {/each}
-        </div>
+      <div class="kind-list" role="group" aria-label="Tile kind" bind:this={kindList}>
+        {#each choices as info (info.kind)}
+          <button
+            type="button"
+            class={['kind-btn', info.kind === 'drawing' && 'drawing-kind', selectedKind === info.kind && 'active']}
+            aria-pressed={selectedKind === info.kind}
+            title={`${info.label} · ${info.key} — ${info.description}`}
+            aria-label={info.label}
+            disabled={busy}
+            onclick={() => selectKind(info.kind)}
+          >
+            <Icon name={info.kind} size={17} />
+            <span class="kind-name">{info.label}</span>
+          </button>
+        {/each}
       </div>
-
       <form class="config-panel" onsubmit={handleSubmit}>
-        <div class="config-head">
-          <span class="config-icon"><Icon name={selectedInfo.kind} size={18} /></span>
-          <div>
-            <h3 class="config-title">{selectedInfo.label}</h3>
-            <p class="config-desc">{selectedInfo.description}</p>
-          </div>
-        </div>
-
-        {#if selectedKind === 'agent' || selectedKind === 'terminal'}
-          <label class="field" for="spawn-workstream">
-            <span class="field-label">Workstream</span>
-            <select id="spawn-workstream" class="input" bind:value={workstreamId}>
-              <option value="">Create a new isolated checkout</option>
-              {#each spawnWorkstreams as ws (ws.id)}
-                <option value={ws.id}>{ws.name || ws.id} · {ws.status}</option>
-              {/each}
-            </select>
+        <div class="config-fields" bind:this={fields}>
+        {#if selectedKind === 'drawing'}
+          <label class="field" for="tile-target">
+            <span class="field-label">New artboard slug</span>
+            <input
+              id="tile-target"
+              class="input"
+              type="text"
+              bind:value={target}
+              placeholder="e.g. drawing-1"
+              autocomplete="off"
+              spellcheck="false"
+            />
           </label>
-
+        {:else if selectedKind === 'agent' || selectedKind === 'terminal'}
           {#if selectedKind === 'agent'}
-            <label class="field" for="spawn-driver">
-              <span class="field-label">Harness driver</span>
-              <select id="spawn-driver" class="input" bind:value={driver}>
-                <option value="omp-rpc-ui">omp · rpc-ui (structured)</option>
-                <option value="omp-rpc">omp · rpc</option>
-                <option value="acp">ACP client</option>
+            <textarea id="spawn-prompt" rows="3" aria-label="Initial prompt" bind:value={prompt}
+              placeholder="What should the agent work on?"
+              onkeydown={e => {
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault()
+                  e.currentTarget.form?.requestSubmit()
+                }
+              }}></textarea>
+          {/if}
+          <div class="settings">
+            <label class="chip">
+              <Icon name="group" size={14} />
+              <select id="spawn-workstream" aria-label="Workstream" bind:value={workstreamId}>
+                <option value="">New worktree</option>
+                {#each spawnWorkstreams as ws (ws.id)}
+                  <option value={ws.id}>{ws.name || ws.id} · {ws.status}</option>
+                {/each}
               </select>
             </label>
-          {:else}
-            <p class="field-note">Runs a raw PTY through the native terminal driver.</p>
-          {/if}
-
-          {#if !workstreamId}
-            <div class="field-row">
-              <label class="field" for="spawn-backend">
-                <span class="field-label">Checkout backend</span>
-                <select id="spawn-backend" class="input" bind:value={backend}>
-                  <option value="">Auto-detect</option>
-                  <option value="ovnfs">ovnfs</option>
-                  <option value="git-worktree">git worktree</option>
-                  <option value="jj">jj</option>
+            {#if selectedKind === 'agent'}
+              <label class="chip">
+                <Icon name="agent" size={14} />
+                <select id="spawn-driver" aria-label="Harness driver" bind:value={driver}>
+                  <option value="omp-rpc-ui">OMP</option>
+                  <option value="omp-rpc">OMP RPC</option>
+                  <option value="acp">ACP</option>
                 </select>
               </label>
-
-              <label class="field" for="spawn-ticket">
-                <span class="field-label">Ticket (optional)</span>
-                <select id="spawn-ticket" class="input" bind:value={ticketId}>
-                  <option value="">None</option>
+            {/if}
+            {#if !workstreamId}
+              <label class="chip">
+                <Icon name="ticket" size={14} />
+                <select id="spawn-ticket" aria-label="Ticket" bind:value={ticketId}>
+                  <option value="">Link issue</option>
                   {#each spawnTickets as ticket (ticket.id)}
                     <option value={String(ticket.id)}>#{ticket.id} {ticket.title}</option>
                   {/each}
                 </select>
               </label>
+            {/if}
+          </div>
+          <details class="advanced">
+            <summary>More options</summary>
+            <div class="options">
+              {#if !workstreamId}
+                <label class="field" for="spawn-backend">
+                  <span class="field-label">Checkout backend</span>
+                  <select id="spawn-backend" class="input" bind:value={backend}>
+                    <option value="">Auto-detect</option>
+                    <option value="ovnfs">ovnfs</option>
+                    <option value="git-worktree">git worktree</option>
+                    <option value="jj">jj</option>
+                  </select>
+                </label>
+              {/if}
+              <label class="field" for="spawn-cmd">
+                <span class="field-label">Command override</span>
+                <input id="spawn-cmd" class="input" type="text" bind:value={cmd}
+                  placeholder={selectedKind === 'terminal' ? 'Default shell' : 'Default command'} autocomplete="off" spellcheck="false" />
+              </label>
             </div>
-          {/if}
-
-          <label class="field" for="spawn-cmd">
-            <span class="field-label">Command override (optional)</span>
-            <input
-              id="spawn-cmd"
-              class="input"
-              type="text"
-              bind:value={cmd}
-              placeholder={selectedKind === 'terminal' ? 'e.g. fish (default shell)' : 'e.g. omp, codex-acp'}
-              autocomplete="off"
-              spellcheck="false"
-            />
-          </label>
-
-          {#if selectedKind === 'agent'}
-            <label class="field" for="spawn-prompt">
-              <span class="field-label">Initial prompt (optional)</span>
-              <textarea
-                id="spawn-prompt"
-                class="input textarea"
-                rows="3"
-                bind:value={prompt}
-                placeholder="Kick off the agent with a focused task…"
-              ></textarea>
-            </label>
-          {/if}
+          </details>
         {:else if selectedKind === 'page' || selectedKind === 'artboard'}
           <label class="field" for="tile-target">
             <span class="field-label">
@@ -411,6 +459,16 @@
               <option value={ws.id}>{ws.name || ws.id} · {ws.status}</option>
             {/each}
           </datalist>
+        {:else if selectedKind === 'qcs'}
+          <label class="field">
+            <span class="field-label">Room ID or SBS2 link</span>
+            <input class="input" type="text" bind:value={target} placeholder="123 or #page/123" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span class="field-label">ContentAPI server</span>
+            <input class="input" type="url" bind:value={qcsOrigin} required autocomplete="off" spellcheck="false" />
+          </label>
+          <p class="field-note">Read-only. Only the server and room ID are saved to this workspace.</p>
         {:else if selectedKind === 'board'}
           <label class="field" for="tile-target">
             <span class="field-label">Channel</span>
@@ -442,23 +500,19 @@
           </p>
         {/if}
 
-        {#if selectedKind === 'agent' || selectedKind === 'terminal'}
-          <p class="field-note">
-            Spawning creates a tile bound to the workstream so its agent, diff, and ticket
-            stay linked on the canvas.
-          </p>
-        {/if}
+        </div>
 
         {#if error}
           <p class="form-error" role="alert">{error}</p>
         {/if}
 
         <footer class="config-footer">
-          <button type="button" class="btn ghost" onclick={onclose} disabled={busy}>
-            Cancel
-          </button>
-          <button type="submit" class="btn primary" disabled={busy}>
-            {#if selectedKind === 'agent'}
+          <Button variant="ghost" onclick={onclose} disabled={busy}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={busy}>
+            {#if selectedKind === 'drawing'}
+              <Icon name="plus" size={14} />
+              <span>{busy ? 'Creating drawing…' : 'Create & draw'}</span>
+            {:else if selectedKind === 'agent'}
               <Icon name="play" size={14} />
               <span>{busy ? 'Spawning agent…' : 'Spawn agent'}</span>
             {:else if selectedKind === 'terminal'}
@@ -468,240 +522,59 @@
               <Icon name="plus" size={14} />
               <span>{busy ? 'Adding tile…' : 'Add tile to canvas'}</span>
             {/if}
-          </button>
+          </Button>
         </footer>
       </form>
     </div>
   </div>
-</div>
+</Modal>
 
 <style>
-  .modal-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: var(--z-overlay);
-    padding: 0;
-    border: 0;
-    background: var(--scrim);
-    cursor: default;
-  }
-
-  .modal-shell {
-    position: fixed;
-    inset: 0;
-    z-index: calc(var(--z-overlay) + 10);
-    display: grid;
-    place-items: center;
-    padding: 16px;
-    pointer-events: none;
-  }
-
   .dialog {
-    pointer-events: auto;
-    width: min(880px, 100%);
+    width: min(560px, calc(100vw - 24px));
     max-height: calc(100dvh - 32px);
     display: flex;
     flex-direction: column;
-    background: var(--surface-raised);
-    border-radius: var(--r-xl);
-    box-shadow: var(--shadow-pop);
-    animation: rise var(--dur-slow) var(--ease-out);
-    color: var(--text);
-    overflow: hidden;
-    outline: none;
   }
-
-  .dialog-head {
-    flex: none;
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 16px 18px 14px;
-    border-bottom: 1px solid var(--border);
-      }
-
-  .dialog-title {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 650;
-    letter-spacing: 0.01em;
-  }
-
-  .dialog-sub {
-    margin: 3px 0 0;
-    font-size: 12px;
-    color: var(--muted);
-  }
-
-  .close-btn {
-    flex: none;
-    width: 30px;
-    height: 30px;
-    display: grid;
-    place-items: center;
-    border-radius: var(--r-md);
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-  }
-
-  .close-btn:hover {
-    background: var(--hover);
-    color: var(--text);
-  }
-
-  .dialog-body {
-    overflow-y: auto;
-    display: grid;
-    grid-template-columns: 244px minmax(0, 1fr);
-    min-height: 0;
-  }
-
-  .kind-panel {
-    padding: 14px 12px;
-    border-right: 1px solid var(--border);
-    background: var(--surface-sunken);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .panel-label {
-    font-size: 10.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--muted);
-    padding: 0 6px;
-  }
-
-  .kind-list {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .kind-btn {
-    display: flex;
-    align-items: flex-start;
-    gap: 9px;
-    width: 100%;
-    padding: 8px 9px;
-    border-radius: var(--r-md);
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--text);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .kind-btn:hover {
-    background: var(--hover);
-  }
-
-  .kind-btn.active {
-    background: var(--active);
-  }
-
-  .kind-icon {
-    color: var(--muted);
-    display: inline-flex;
-    margin-top: 1px;
-    flex: none;
-  }
-
-  .kind-key {
-    margin-left: auto;
-    align-self: center;
-    opacity: 0;
-    transition: opacity var(--dur) var(--ease-out);
-  }
-
-  .kind-btn:hover .kind-key,
-  .kind-btn.active .kind-key {
-    opacity: 1;
-  }
-
-  .kind-btn.active .kind-icon {
-    color: var(--accent);
-  }
-
-  .kind-text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .kind-name {
-    font-size: 12.5px;
-    font-weight: 600;
-  }
-
-  .kind-desc {
-    font-size: 10.5px;
-    line-height: 1.3;
-    color: var(--muted);
-  }
-
-  .config-panel {
-    padding: 16px 18px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    min-width: 0;
-  }
-
-  .config-head {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-  }
-
-  .config-icon {
-    width: 34px;
-    height: 34px;
-    flex: none;
-    display: grid;
-    place-items: center;
-    border-radius: var(--r-lg);
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    color: var(--text-2);
-  }
-
-  .config-title {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 650;
-  }
-
-  .config-desc {
-    margin: 2px 0 0;
-    font-size: 12px;
-    color: var(--muted);
-    line-height: 1.4;
-  }
-
+  .dialog-head, .settings, .chip, .kind-list, .kind-btn { display: flex; align-items: center; }
+  .dialog-head { justify-content: space-between; padding: 14px 16px 4px 21px; }
+  .dialog-title { margin: 0; font-size: 18px; letter-spacing: -.03em; font-weight: 590; }
+  .dialog-body, .config-panel { display: flex; flex-direction: column; min-height: 0; }
+  .kind-list { flex: none; overflow: auto; padding: 6px 16px; gap: 3px; scrollbar-width: thin; }
+  .kind-btn { border: 0; padding: 8px; border-radius: 9px; background: none; color: var(--muted); gap: 6px; }
+  .kind-name { display: none; white-space: nowrap; }
+  .kind-btn:hover { background: var(--hover); color: var(--text); }
+  .kind-btn.active { color: var(--accent); background: var(--accent-soft); }
+  .kind-btn.active .kind-name { display: inline; font-size: 12px; font-weight: 550; }
+  .config-fields { display: flex; flex-direction: column; gap: 14px; padding: 14px 20px; overflow: auto; }
+  .config-fields > * { flex: none; }
+  textarea { width: 100%; border: none; background: transparent; color: var(--text); font: inherit; font-size: 15px; outline: none; line-height: 1.5; resize: none; field-sizing: content; min-height: 4.5em; max-height: 28dvh; }
+  textarea::placeholder { color: var(--muted); }
+  .settings { gap: 6px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--border); border-radius: 20px; font-size: var(--fs-sm); color: var(--text-2); padding: 0 9px; gap: 4px; }
+  .chip:focus-within, .chip:hover { background: var(--hover); color: var(--text); }
+  .chip select { font: inherit; color: inherit; background: transparent; border: 0; max-width: min(170px, 62vw); field-sizing: content; height: 29px; text-overflow: ellipsis; cursor: pointer; }
+  .chip option { color: var(--text); background: var(--surface-raised); }
+  .advanced, .field-note { font-size: var(--fs-sm); color: var(--muted); margin: 0; }
+  summary { cursor: pointer; width: fit-content; }
+  .options { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 12px; }
+  .options > * { flex: 1 1 160px; }
   .field {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
     min-width: 0;
   }
 
   .field-label {
-    font-size: 11.5px;
-    font-weight: 550;
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    font-size: var(--fs-sm);
+    font-weight: 570;
     color: var(--text-2);
   }
 
-  .field-row {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
 
   .input {
     width: 100%;
@@ -709,144 +582,48 @@
     padding: 7px 10px;
     border-radius: var(--r-md);
     border: 1px solid var(--border);
-    background: var(--surface-sunken);
+    background: var(--surface);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.045);
     color: var(--text);
-    font-size: 13px;
+    font-size: var(--fs-md);
     outline: none;
+    transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
   }
 
   .input::placeholder {
-    color: var(--faint);
+    color: var(--muted);
   }
 
-  .input:focus-visible {
-    border-color: var(--accent-line);
+  .input:hover {
+    border-color: var(--border-strong);
+  }
+
+  .input:focus {
+    border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
 
-  .textarea {
-    resize: vertical;
-    min-height: 74px;
-    line-height: 1.45;
-    font-family: inherit;
-  }
-
-  select.input {
-    cursor: pointer;
-  }
-
-  .field-note {
-    margin: 0;
-    font-size: 12px;
-    line-height: 1.5;
-    color: var(--muted);
-    padding: 9px 11px;
-    border-radius: var(--r-md);
-    border: 1px dashed var(--border);
-    background: transparent;
-  }
-
   .form-error {
-    margin: 0;
-    font-size: 12px;
+    margin: 0 16px 10px;
+    max-height: 18dvh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    font-size: var(--fs-sm);
     color: var(--danger);
     padding: 8px 10px;
     border-radius: var(--r-md);
-    border: 1px solid color-mix(in oklab, var(--danger) 36%, transparent);
-    background: color-mix(in oklab, var(--danger) 8%, transparent);
+    background: var(--danger-soft);
   }
 
   .config-footer {
+    flex: none;
     display: flex;
     justify-content: flex-end;
     align-items: center;
     gap: 8px;
-    padding-top: 4px;
+    padding: 14px 24px;
+    border-top: 1px solid var(--border);
   }
 
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 8px 13px;
-    border-radius: var(--r-md);
-    border: 1px solid transparent;
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .btn:disabled {
-    opacity: 0.55;
-    cursor: default;
-  }
-
-  .btn.ghost {
-    background: transparent;
-    border-color: var(--border);
-    color: var(--muted);
-  }
-
-  .btn.ghost:hover:not(:disabled) {
-    color: var(--text);
-    background: var(--hover);
-  }
-
-  .btn.primary {
-    background: var(--text);
-    color: var(--bg);
-  }
-
-  .btn.primary:hover:not(:disabled) {
-    background: var(--text-bright);
-  }
-
-  @keyframes rise {
-    from {
-      opacity: 0;
-      transform: translateY(4px) scale(0.99);
-    }
-  }
-
-  @media (max-width: 760px) {
-    .dialog-body {
-      grid-template-columns: 1fr;
-    }
-
-    .kind-panel {
-      border-right: 0;
-      border-bottom: 1px solid var(--border);
-      padding: 12px;
-    }
-
-    .kind-list {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 5px;
-    }
-
-    .kind-desc {
-      display: none;
-    }
-
-    .kind-btn {
-      align-items: center;
-      padding: 8px 10px;
-    }
-
-    .config-panel {
-      padding: 14px;
-    }
-  }
-
-  @media (max-width: 480px) {
-    .field-row {
-      grid-template-columns: 1fr;
-    }
-
-    .dialog-head {
-      padding: 14px 14px 12px;
-    }
-  }
+  .config-footer :global(button) { border-radius: 18px; }
 </style>

@@ -17,7 +17,7 @@ export interface NativeExitInfo {
 }
 
 export interface NativePtySession {
-  write(data: string): void
+  write(data: string | Buffer): void
   resize(cols: number, rows: number): void
   scrollback(): string
   clear(): void

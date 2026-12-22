@@ -2,13 +2,15 @@ import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Context, Effect, Layer, Schema } from 'effect'
-import { PageInputSchema, TicketInputSchema, TicketPatchSchema } from '../shared'
+import { PageInputSchema, TicketInputSchema, TicketPatchSchema, TILE_KINDS } from '../shared'
 import { parseLinks } from '../wiki/links'
 import type {
   AgentMessage,
+  ArtifactEntry,
   Asset,
   Backlink,
   Canvas,
+  CanvasGroup,
   Page,
   PageInput,
   PageKind,
@@ -36,7 +38,7 @@ import {
   TicketNotFound,
   TicketNotReady,
 } from './errors'
-import { MIGRATIONS } from './schema'
+import { catalogAsset, MIGRATIONS } from './schema'
 
 export * from './errors'
 
@@ -44,17 +46,7 @@ const isPageInput = Schema.is(PageInputSchema)
 const isTicketInput = Schema.is(TicketInputSchema)
 const isTicketPatch = Schema.is(TicketPatchSchema)
 const MESSAGE_KINDS: readonly AgentMessage['kind'][] = ['msg', 'handoff', 'blocker', 'artifact']
-const TILE_KINDS: readonly TileKind[] = [
-  'agent',
-  'terminal',
-  'page',
-  'ticket',
-  'ticket_board',
-  'diff',
-  'timeline',
-  'artboard',
-  'board',
-]
+const GROUP_COLORS: readonly CanvasGroup['color'][] = ['accent', 'info', 'ok', 'warn']
 const CLOSED_STATUSES: ReadonlySet<TicketStatus> = new Set<TicketStatus>(['done', 'dropped'])
 
 interface PageRow {
@@ -80,6 +72,7 @@ interface RevisionRow {
 
 interface AssetRow {
   id: string
+  transcript: number
   sha256: Uint8Array | ArrayBuffer | string
   filename: string
   mime: string
@@ -88,6 +81,18 @@ interface AssetRow {
   created_by: string
   created_at: number
 }
+
+type ArtifactRow = (AssetRow | { id: string; sha256: null }) & {
+  name: string
+  parent_id: string | null
+  artifact_created_at: number
+}
+
+const selectArtifacts = `
+  SELECT a.id, a.name, a.parent_id, a.created_at AS artifact_created_at,
+         s.sha256, s.filename, s.mime, s.width, s.height, s.created_by, s.created_at, s.transcript
+  FROM artifacts a LEFT JOIN assets s ON s.id = a.asset_id
+`
 
 interface TicketRow {
   id: number
@@ -161,6 +166,17 @@ interface TileRow {
   h: number
   z_index: number
   minimized: number
+}
+
+interface GroupRow {
+  id: string
+  canvas_id: string
+  title: string
+  color: string
+  x: number
+  y: number
+  w: number
+  h: number
 }
 
 interface SearchRow {
@@ -369,6 +385,7 @@ export class Hub {
         current = this.pragmaUserVersion()
         if (migration.version > current) {
           this.db.run(migration.sql)
+          migration.backfill?.(this.db)
           this.db.run(`PRAGMA user_version = ${migration.version}`)
           current = migration.version
         }
@@ -506,6 +523,7 @@ export class Hub {
     return {
       id: row.id,
       sha256: bytesToHex(row.sha256),
+      ...(row.transcript ? { transcript: true as const } : {}),
       filename: row.filename,
       mime: row.mime,
       width: row.width,
@@ -593,6 +611,19 @@ export class Hub {
       h: row.h,
       z_index: row.z_index,
       minimized: row.minimized,
+    }
+  }
+
+  private toGroup(row: GroupRow): CanvasGroup {
+    return {
+      id: row.id,
+      canvas_id: row.canvas_id,
+      title: row.title,
+      color: row.color as CanvasGroup['color'],
+      x: row.x,
+      y: row.y,
+      w: row.w,
+      h: row.h,
     }
   }
 
@@ -774,10 +805,11 @@ export class Hub {
     const height = input.height === null || input.height === undefined ? null : integerNumber(input.height, 'height')
     return this.tx(() => {
       this.run(
-        `INSERT INTO assets(id, sha256, filename, mime, width, height, created_by, created_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO assets(id, sha256, filename, mime, width, height, created_by, created_at, transcript)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            sha256 = excluded.sha256,
+           transcript = excluded.transcript,
            filename = excluded.filename,
            mime = excluded.mime,
            width = excluded.width,
@@ -792,7 +824,11 @@ export class Hub {
         height,
         createdBy,
         createdAt,
+        input.transcript ? 1 : 0,
       )
+      if (!this.get('SELECT 1 FROM artifacts WHERE id = ? AND asset_id IS NOT NULL', id)) {
+        catalogAsset(this.db, { id, filename, created_at: createdAt })
+      }
       this.insertTimeline('artifact', createdBy, `art://${id}`, `Saved asset ${filename}`, {
         id,
         filename,
@@ -815,6 +851,99 @@ export class Hub {
 
   assets(): Asset[] {
     return this.all<AssetRow>('SELECT * FROM assets ORDER BY created_at ASC, id ASC').map((row) => this.toAsset(row))
+  }
+
+  private toArtifact(row: ArtifactRow): ArtifactEntry {
+    return {
+      id: row.id,
+      name: row.name,
+      parent_id: row.parent_id,
+      asset: row.sha256 === null ? null : this.toAsset(row),
+      created_at: row.artifact_created_at,
+    }
+  }
+
+  artifacts(): ArtifactEntry[] {
+    return this.all<ArtifactRow>(`${selectArtifacts} ORDER BY a.asset_id IS NOT NULL, a.name, a.id`)
+      .map((row) => this.toArtifact(row))
+  }
+
+  appendTranscript(id: string, sha256: string, text: string) {
+    this.tx(() => {
+      const updated = this.run('UPDATE assets SET sha256 = ? WHERE id = ? AND transcript = 1', hexToBytes(sha256), id)
+      if (!updated.changes) throw new InvalidInput({ message: 'Transcript not found', field: 'id' })
+      this.run('UPDATE artifacts SET excerpt = substr(excerpt || ?, -131072) WHERE id = ?', text, id)
+    })
+  }
+
+  indexArtifactText(id: string, text: string): void {
+    const limit = 128 * 1024
+    if (text.length > limit / 3) {
+      const { read } = new TextEncoder().encodeInto(text, new Uint8Array(limit))
+      text = text.slice(0, read)
+    }
+    const result = this.run('UPDATE artifacts SET excerpt = ? WHERE id = ? AND asset_id IS NOT NULL', text, id)
+    if (!result.changes) throw new InvalidInput({ message: 'Artifact file not found', field: 'id' })
+  }
+
+  private artifactName(name: string, parentId: string | null, id: string): string {
+    const leaf = requireString(name, 'name', false).trim()
+    if (leaf === '.' || leaf === '..' || /[\/\\\p{Cc}]/u.test(name)) {
+      throw new InvalidInput({ message: 'Use a single file or folder name, not a path', field: 'name' })
+    }
+    if (parentId !== null) {
+      requireString(parentId, 'parent_id', false)
+      if (!this.get('SELECT 1 FROM artifacts WHERE id = ? AND asset_id IS NULL', parentId)) {
+        throw new InvalidInput({ message: 'Destination folder not found', field: 'parent_id' })
+      }
+      const cycle = this.get(
+        `WITH RECURSIVE ancestors(id) AS (
+           SELECT ?
+           UNION ALL
+           SELECT a.parent_id FROM artifacts a JOIN ancestors ON a.id = ancestors.id
+         )
+         SELECT 1 FROM ancestors WHERE id = ?`,
+        parentId,
+        id,
+      )
+      if (cycle) throw new InvalidInput({ message: 'Cannot move a folder into itself', field: 'parent_id' })
+    }
+    if (this.get('SELECT 1 FROM artifacts WHERE parent_id IS ? AND name = ? AND id != ?', parentId, leaf, id)) {
+      throw new InvalidInput({ message: 'A file or folder with that name already exists here', field: 'name' })
+    }
+    return leaf
+  }
+
+  createFolder(name: string, parentId: string | null): ArtifactEntry {
+    return this.tx(() => {
+      const id = `folder-${crypto.randomUUID()}`
+      const leaf = this.artifactName(name, parentId, id)
+      const createdAt = Date.now()
+      this.run('INSERT INTO artifacts(id, name, parent_id, created_at) VALUES(?, ?, ?, ?)', id, leaf, parentId, createdAt)
+      return { id, name: leaf, parent_id: parentId, asset: null, created_at: createdAt }
+    })
+  }
+
+  moveArtifact(id: string, name: string, parentId: string | null): ArtifactEntry {
+    requireString(id, 'id', false)
+    return this.tx(() => {
+      const leaf = this.artifactName(name, parentId, id)
+      this.run('UPDATE artifacts SET name = ?, parent_id = ? WHERE id = ?', leaf, parentId, id)
+      const row = this.get<ArtifactRow>(`${selectArtifacts} WHERE a.id = ?`, id)
+      if (!row) throw new InvalidInput({ message: 'Artifact not found', field: 'id' })
+      return this.toArtifact(row)
+    })
+  }
+
+  removeFolder(id: string): void {
+    requireString(id, 'id', false)
+    this.tx(() => {
+      if (this.get('SELECT 1 FROM artifacts WHERE parent_id = ?', id)) {
+        throw new InvalidInput({ message: 'Only empty folders can be deleted', field: 'id' })
+      }
+      const result = this.run('DELETE FROM artifacts WHERE id = ? AND asset_id IS NULL', id)
+      if (!result.changes) throw new InvalidInput({ message: 'Folder not found', field: 'id' })
+    })
   }
 
   // -------------------------------------------------------------- tickets
@@ -1292,14 +1421,11 @@ export class Hub {
     }
   }
 
-  messages(target?: string): AgentMessage[] {
-    if (target === undefined) {
-      return this.all<MessageRow>('SELECT * FROM agent_messages ORDER BY id ASC').map((row) => this.toMessage(row))
-    }
-    return this.all<MessageRow>(
-      'SELECT * FROM agent_messages WHERE to_target = ? ORDER BY id ASC',
-      target,
-    ).map((row) => this.toMessage(row))
+  messages(target?: string, after = 0): AgentMessage[] {
+    const rows = target === undefined
+      ? this.all<MessageRow>('SELECT * FROM agent_messages WHERE id > ? ORDER BY id ASC', after)
+      : this.all<MessageRow>('SELECT * FROM agent_messages WHERE to_target = ? AND id > ? ORDER BY id ASC', target, after)
+    return rows.map(row => this.toMessage(row))
   }
 
   ack(id: number, target: string): void {
@@ -1363,7 +1489,11 @@ export class Hub {
         'SELECT * FROM tiles WHERE canvas_id = ? ORDER BY z_index ASC, id ASC',
         canvasId,
       ).map((tile) => this.toTile(tile))
-      return { id: row.id, name: row.name, viewport: parseViewport(row.viewport_json), tiles }
+      const groups = this.all<GroupRow>(
+        'SELECT * FROM canvas_groups WHERE canvas_id = ? ORDER BY id ASC',
+        canvasId,
+      ).map((group) => this.toGroup(group))
+      return { id: row.id, name: row.name, viewport: parseViewport(row.viewport_json), tiles, groups }
     })
   }
 
@@ -1441,6 +1571,94 @@ export class Hub {
 
   deleteTile(id: string): void {
     this.run('DELETE FROM tiles WHERE id = ?', id)
+  }
+
+  saveGroup(group: CanvasGroup, tileIds?: readonly string[]): CanvasGroup {
+    if (!group || typeof group !== 'object') {
+      throw new InvalidInput({ message: 'Group is required', field: 'group' })
+    }
+    const id = requireString(group.id, 'id', false)
+    const canvasId = requireString(group.canvas_id, 'canvas_id', false)
+    const title = requireString(group.title, 'title')
+    const color = requireString(group.color, 'color', false)
+    if (!GROUP_COLORS.includes(color as CanvasGroup['color'])) {
+      throw new InvalidInput({ message: `Unknown group color: ${color}`, field: 'color' })
+    }
+    const x = finiteNumber(group.x, 'x')
+    const y = finiteNumber(group.y, 'y')
+    const w = finiteNumber(group.w, 'w')
+    const h = finiteNumber(group.h, 'h')
+    if (w <= 0 || h <= 0) {
+      throw new InvalidInput({ message: 'Group width and height must be positive', field: 'w' })
+    }
+    let ids: string[] | null = null
+    if (tileIds !== undefined) {
+      if (!Array.isArray(tileIds)) {
+        throw new InvalidInput({ message: 'tileIds must be an array', field: 'tileIds' })
+      }
+      ids = Array.from(new Set(tileIds.map((tileId) => requireString(tileId, 'tileIds'))))
+    }
+    return this.tx(() => {
+      this.ensureCanvas(canvasId)
+      const previous = this.get<GroupRow>('SELECT * FROM canvas_groups WHERE id = ?', id)
+      let dx = 0
+      let dy = 0
+      if (previous && previous.canvas_id === canvasId) {
+        dx = x - previous.x
+        dy = y - previous.y
+      }
+      this.run(
+        `INSERT INTO canvas_groups(id, canvas_id, title, color, x, y, w, h)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           canvas_id = excluded.canvas_id,
+           title = excluded.title,
+           color = excluded.color,
+           x = excluded.x,
+           y = excluded.y,
+           w = excluded.w,
+           h = excluded.h`,
+        id,
+        canvasId,
+        title,
+        color,
+        x,
+        y,
+        w,
+        h,
+      )
+      if (ids && (dx !== 0 || dy !== 0)) {
+        if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+          throw new InvalidInput({ message: 'Group offset must be finite', field: 'x' })
+        }
+        for (const tileId of ids) {
+          const tile = this.get<{ x: number; y: number }>(
+            'SELECT x, y FROM tiles WHERE id = ? AND canvas_id = ?',
+            tileId,
+            canvasId,
+          )
+          if (!tile) continue
+          const nextX = tile.x + dx
+          const nextY = tile.y + dy
+          if (!Number.isFinite(nextX) || !Number.isFinite(nextY)) {
+            throw new InvalidInput({ message: 'Tile position must remain finite', field: 'x' })
+          }
+          this.run(
+            'UPDATE tiles SET x = ?, y = ? WHERE id = ? AND canvas_id = ?',
+            nextX,
+            nextY,
+            tileId,
+            canvasId,
+          )
+        }
+      }
+      return this.toGroup(this.get<GroupRow>('SELECT * FROM canvas_groups WHERE id = ?', id)!)
+    })
+  }
+
+  deleteGroup(id: string): void {
+    const groupId = requireString(id, 'id', false)
+    this.run('DELETE FROM canvas_groups WHERE id = ?', groupId)
   }
 
   // ---------------------------------------------------------------- search

@@ -10,6 +10,7 @@ import { HubService, hubLayer } from '../core'
 import { syncHistory } from '../history'
 import { evaluate } from '../plugins'
 import { checkCommand } from '../server/config'
+import { TILE_KINDS } from '../shared'
 import type {
   AgentMessage,
   Asset,
@@ -61,7 +62,6 @@ export interface McpHttpHandler {
 
 const DRIVERS = ['omp-rpc', 'omp-rpc-ui', 'acp', 'pty'] as const
 const BACKENDS = ['git-worktree', 'jj', 'ovnfs'] as const
-const TILE_KINDS = ['agent', 'terminal', 'page', 'ticket', 'ticket_board', 'diff', 'timeline', 'artboard', 'board'] as const
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message
@@ -226,8 +226,40 @@ function createWorkstreamEffect(
   })
 }
 
+export const widgetInput = z.object({
+  title: z.string().trim().min(1).max(120).describe('Short accessible title shown above the widget'),
+  html: z.string().max(65_536).trim().min(1).describe('Self-contained HTML fragment'),
+})
+
 export function createMcpServer(ctx: McpContext): McpServer {
   const server = new McpServer({ name: 'cairn', version: '0.1.0' })
+
+  server.registerTool(
+    'render_widget',
+    {
+      description:
+        'Show a self-contained HTML widget inline in the Cairn agent conversation. Use for visual explanations, charts or interactive comparisons. ' +
+        'Send a responsive fragment, not Markdown. Use inline CSS or <style>, SVG, details/summary, checkbox or radio labels with :checked, range and select controls. ' +
+        'Theme variables: --text, --muted, --surface, --border, --accent. No scripts, links, forms, external resources or network. Interaction stays local; you cannot read responses.',
+      inputSchema: widgetInput.shape,
+    },
+    async widget => {
+      if (!ctx.workstreamId) return textResult('No agent conversation attached. Call this from a Cairn agent pane.', true)
+      try {
+        const response = await ctx.fetch(`${ctx.url}/api/widgets/${encodeURIComponent(ctx.workstreamId)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(widget),
+          signal: AbortSignal.timeout(5000),
+          redirect: 'error',
+        })
+        if (!response.ok) return textResult(`Widget not delivered (HTTP ${response.status}). Check that the Cairn agent is still connected.`, true)
+        return textResult('widget_ready')
+      } catch {
+        return textResult('Cannot reach the Cairn agent pane. Widget delivery was not confirmed.', true)
+      }
+    },
+  )
 
   server.registerTool(
     'list_ready_tickets',

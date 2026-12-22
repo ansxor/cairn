@@ -276,6 +276,17 @@ describe('cairn server', () => {
     expect(download.headers.get('Content-Security-Policy')).toContain('sandbox')
     expect(download.status).toBe(200)
     expect(await download.text()).toBe('hello art')
+    for (const [range, expected, bytes] of [
+      ['bytes=2-4', 'bytes 2-4/9', 'llo'],
+      ['bytes=6-', 'bytes 6-8/9', 'art'],
+      ['bytes=-2', 'bytes 7-8/9', 'rt'],
+      ['bytes=9-', 'bytes */9', ''],
+    ]) {
+      const partial = await fetch(`${server.url}/api/assets/${asset.id}`, { headers: { Range: range } })
+      expect(partial.status).toBe(bytes ? 206 : 416)
+      expect(partial.headers.get('Content-Range')).toBe(expected)
+      expect(await partial.text()).toBe(bytes)
+    }
 
     const tile = {
       id: 'tile-test',
@@ -298,9 +309,166 @@ describe('cairn server', () => {
     expect(after.data.canvas.tiles.some(item => item.id === 'tile-test')).toBe(true)
     expect(after.data.canvas.viewport).toEqual({ x: 10, y: 20, zoom: 1.5 })
 
+    const group = {
+      id: 'group-test',
+      canvas_id: 'default',
+      title: 'Test group',
+      color: 'accent',
+      x: 0,
+      y: 0,
+      w: 500,
+      h: 400,
+    }
+    const savedGroup = await api(server.url, '/api/groups', 'PUT', { group })
+    expect(savedGroup.status).toBe(200)
+    expect(savedGroup.data).toEqual(group)
+    const movedGroup = { ...group, title: 'Moved group', color: 'info' as const, x: 10, y: 20, w: 520, h: 420 }
+    const movedGroupResponse = await api(server.url, '/api/groups', 'PUT', {
+      group: movedGroup,
+      tileIds: ['tile-test', 'tile-test', 'missing'],
+    })
+    expect(movedGroupResponse.status).toBe(200)
+    expect(movedGroupResponse.data).toEqual(movedGroup)
+    const withGroup = await api<ProjectState>(server.url, '/api/state')
+    expect(withGroup.data.canvas.groups).toEqual([movedGroup])
+    expect(withGroup.data.canvas.tiles.find(item => item.id === 'tile-test')).toEqual({
+      ...tile,
+      x: tile.x + 10,
+      y: tile.y + 20,
+    })
+    expect(withGroup.data.canvas.tiles.find(item => item.id === 'tile-home')).toMatchObject({ x: 40, y: 40 })
+    const invalidGroup = await api(server.url, '/api/groups', 'PUT', { group: { ...group, w: 0 } })
+    expect(invalidGroup.status).toBe(400)
+    expect(typeof invalidGroup.data.error).toBe('string')
+    const deletedGroup = await api(server.url, '/api/groups/group-test', 'DELETE')
+    expect(deletedGroup.status).toBe(200)
+    expect(deletedGroup.data).toEqual({ ok: true })
+    const afterGroupDelete = await api<ProjectState>(server.url, '/api/state')
+    expect(afterGroupDelete.data.canvas.groups).toEqual([])
+    expect(afterGroupDelete.data.canvas.tiles.find(item => item.id === 'tile-test')).toEqual({
+      ...tile,
+      x: tile.x + 10,
+      y: tile.y + 20,
+    })
+
     const invalid = await api(server.url, '/api/tickets', 'POST', { title: '' })
     expect(invalid.status).toBe(400)
     expect(typeof invalid.data.error).toBe('string')
+  })
+
+  test('group mutations broadcast refresh while delete leaves tiles in place', async () => {
+    const fake = makeFakeDeps()
+    const { server } = await boot(fake.deps)
+    const socket = openSocket(server.url)
+    await socket.opened
+    const refreshCount = () => socket.events.filter((event) => event.type === 'refresh').length
+    const group = {
+      id: 'group-refresh',
+      canvas_id: 'default',
+      title: 'Refresh group',
+      color: 'ok',
+      x: 0,
+      y: 0,
+      w: 500,
+      h: 400,
+    }
+    const beforeSave = refreshCount()
+    const saved = await api(server.url, '/api/groups', 'PUT', { group })
+    expect(saved.status).toBe(200)
+    await socket.waitFor(() => refreshCount() > beforeSave)
+    const afterSave = refreshCount()
+
+    const home = server.hub.canvas().tiles.find((tile) => tile.id === 'tile-home')!
+    const moved = await api(server.url, '/api/groups', 'PUT', {
+      group: { ...group, x: 5, y: 7 },
+      tileIds: [home.id, home.id],
+    })
+    expect(moved.status).toBe(200)
+    await socket.waitFor(() => refreshCount() > afterSave)
+    const afterMove = refreshCount()
+    expect(server.hub.canvas().tiles.find((tile) => tile.id === home.id)).toMatchObject({
+      x: home.x + 5,
+      y: home.y + 7,
+    })
+
+    const deleted = await api(server.url, '/api/groups/group-refresh', 'DELETE')
+    expect(deleted.status).toBe(200)
+    await socket.waitFor(() => refreshCount() > afterMove)
+    expect(server.hub.canvas().groups).toEqual([])
+    expect(server.hub.canvas().tiles.find((tile) => tile.id === home.id)).toMatchObject({
+      x: home.x + 5,
+      y: home.y + 7,
+    })
+    socket.ws.close()
+  })
+
+  test('a transcript grows in place before idle, through renames and without a connected viewer', async () => {
+    const fake = makeFakeDeps()
+    const { server } = await boot(fake.deps)
+    const socket = openSocket(server.url)
+    await socket.opened
+    const { data: ws } = await api<Workstream>(server.url, '/api/spawn', 'POST', { driver: 'omp-rpc', prompt: 'First question' })
+    const agent = fake.agents.get(ws.id)!
+    await socket.waitFor(events => events.some(event => event.type === 'transcript'))
+    const original = server.hub.artifacts().find(e => e.asset?.transcript)!
+    const read = () => fetch(`${server.url}/api/assets/${original.id}`)
+    const response = await read()
+    expect(response.headers.get('cache-control')).toContain('no-store')
+    expect(await response.text()).toContain('First question')
+    server.hub.moveArtifact(original.id, 'Conversation.md', null)
+    agent.emit({ type: 'AssistantDelta', text: 'Some ' })
+    agent.emit({ type: 'AssistantDelta', text: 'progress' })
+    agent.options.onMessageEnd!()
+    await socket.waitFor(events => events.some(event => event.type === 'transcript' && event.sha256 !== original.asset!.sha256))
+    expect(await (await read()).text()).toContain('Some progress')
+    socket.ws.close()
+    agent.emit({ type: 'AssistantDelta', text: 'Unattended reply' })
+    await server.stop()
+    const hub = new Hub(server.hub.root)
+    try {
+      const files = hub.artifacts().filter(e => e.asset?.transcript)
+      expect(files.map(e => [e.id, e.name, e.parent_id])).toEqual([[original.id, 'Conversation.md', null]])
+      expect(hub.search('Unattended').some(hit => hit.ref === `art://${original.id}`)).toBe(true)
+    } finally { hub.close() }
+  })
+
+  test('restart restores the exact checkout session and continues its renamed archive without resending a prompt', async () => {
+    const fake = makeFakeDeps()
+    const { root, server } = await boot(fake.deps)
+    const { data: ws } = await api<Workstream>(server.url, '/api/spawn', 'POST', {
+      driver: 'omp-rpc-ui', role: 'director', cmd: 'omp --profile dev', prompt: 'Remember this',
+    })
+    mkdirSync(ws.path, { recursive: true })
+    const first = fake.agents.get(ws.id)!
+    first.options.onSession!('thread-a')
+    first.emit({ type: 'AssistantDelta', text: 'First reply' })
+    first.options.onSession!('thread-b')
+    await server.stop()
+
+    const next = await startServer({ root, port: 0, deps: fake.deps, mcp: false })
+    handles.push(next)
+    const asset = next.hub.artifacts().find(e => e.asset?.transcript)!
+    next.hub.moveArtifact(asset.id, 'Notes', null)
+    const client = openSocket(next.url)
+    await client.waitFor(events => events.some(e => e.type === 'agent' && e.event.type === 'StatusChange' && e.event.resumable))
+    expect(client.events).toContainEqual(expect.objectContaining({
+      type: 'agent', id: ws.id, event: expect.objectContaining({ type: 'SessionStart', transcript: asset.id }),
+    }))
+    expect(fake.agents.get(ws.id)).toBe(first)
+    const resume = () => api(next.url, `/api/workstreams/${ws.id}/resume`, 'POST')
+    expect((await resume()).status).toBe(200)
+    expect((await resume()).status).toBe(409)
+    const loaded = fake.agents.get(ws.id)!
+    expect(loaded.options).toMatchObject({ driver: 'omp-rpc-ui', role: 'director', cmd: 'omp --profile dev', resumeSession: 'thread-b' })
+    expect(loaded.options.prompt).toBeUndefined()
+    expect(loaded.commands).toEqual([])
+    loaded.emit({ type: 'AssistantDelta', text: 'Next reply' })
+    loaded.options.onMessageEnd!()
+    await client.waitFor(events => events.some(e => e.type === 'transcript' && e.id === asset.id))
+    const saved = await (await fetch(`${next.url}/api/assets/${asset.id}`)).text()
+    expect(saved.trim().split('\n').slice(1).map(line => JSON.parse(line).text)).toEqual(['Remember this', 'First reply', 'Next reply'])
+    expect(next.hub.artifacts().filter(entry => entry.asset?.transcript).map(entry => entry.name)).toEqual(['Notes'])
+    client.ws.close()
   })
 
   test('spawn streams agent events, replays history, forwards commands, and refreshes externally', async () => {
@@ -502,6 +670,239 @@ describe('cairn server', () => {
     expect(blocked.status).toBe(200)
     expect(blocked.data.ok).toBe(false)
     expect(server.hub.workstream(existing.id)!.status).toBe('merged')
+  })
+
+  test('model picker replies stay with the requester and are not replayed to other viewers', async () => {
+    const fake = makeFakeDeps()
+    const { server } = await boot(fake.deps)
+    const first = openSocket(server.url)
+    const second = openSocket(server.url)
+    const observer = openSocket(server.url)
+    await Promise.all([first.opened, second.opened, observer.opened])
+
+    const spawned = await api(server.url, '/api/spawn', 'POST', { driver: 'omp-rpc' })
+    expect(spawned.status).toBe(200)
+    const ws = spawned.data as Workstream
+    const agent = fake.agents.get(ws.id)!
+
+    first.ws.send(
+      JSON.stringify({
+        type: 'agent',
+        id: ws.id,
+        command: { type: 'queryModels', requestId: 'q-shared', query: '@slow', limit: 30 },
+      }),
+    )
+    second.ws.send(
+      JSON.stringify({
+        type: 'agent',
+        id: ws.id,
+        command: { type: 'queryModels', requestId: 'q-shared', query: '@fast', limit: 30 },
+      }),
+    )
+    const deadline = Date.now() + 2000
+    while (agent.commands.length < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(agent.commands).toHaveLength(2)
+    const slowCommand = agent.commands.find(
+      (command) => command.type === 'queryModels' && command.query === '@slow',
+    )
+    const fastCommand = agent.commands.find(
+      (command) => command.type === 'queryModels' && command.query === '@fast',
+    )
+    if (
+      !slowCommand ||
+      !fastCommand ||
+      slowCommand.type !== 'queryModels' ||
+      fastCommand.type !== 'queryModels'
+    ) {
+      throw new Error('missing model query commands')
+    }
+    expect(slowCommand).toMatchObject({ query: '@slow', limit: 30 })
+    expect(fastCommand).toMatchObject({ query: '@fast', limit: 30 })
+    expect(slowCommand.requestId).not.toBe('q-shared')
+    expect(fastCommand.requestId).not.toBe('q-shared')
+    expect(slowCommand.requestId).not.toBe(fastCommand.requestId)
+
+    agent.emit({
+      type: 'ModelChoices',
+      requestId: slowCommand.requestId,
+      rows: [{ provider: 'p', id: 'slow', name: 'Slow' }],
+      total: 1,
+    })
+    agent.emit({ type: 'StatusChange', status: 'idle', detail: 'after-first' })
+    await first.waitFor((events) =>
+      events.some(
+        (event) =>
+          event.type === 'agent' &&
+          event.event.type === 'ModelChoices' &&
+          event.event.requestId === 'q-shared',
+      ),
+    )
+    await second.waitFor((events) =>
+      events.some(
+        (event) =>
+          event.type === 'agent' &&
+          event.event.type === 'StatusChange' &&
+          event.event.detail === 'after-first',
+      ),
+    )
+    await observer.waitFor((events) =>
+      events.some(
+        (event) =>
+          event.type === 'agent' &&
+          event.event.type === 'StatusChange' &&
+          event.event.detail === 'after-first',
+      ),
+    )
+    const firstChoices = first.events.filter(
+      (event) => event.type === 'agent' && event.event.type === 'ModelChoices',
+    )
+    expect(firstChoices).toHaveLength(1)
+    expect(firstChoices[0]).toMatchObject({
+      type: 'agent',
+      id: ws.id,
+      event: { type: 'ModelChoices', requestId: 'q-shared', rows: [{ id: 'slow' }] },
+    })
+    expect(
+      second.events.filter(
+        (event) => event.type === 'agent' && event.event.type === 'ModelChoices',
+      ),
+    ).toEqual([])
+    expect(
+      observer.events.filter(
+        (event) => event.type === 'agent' && event.event.type === 'ModelChoices',
+      ),
+    ).toEqual([])
+
+    agent.emit({
+      type: 'ModelChoices',
+      requestId: fastCommand.requestId,
+      rows: [{ provider: 'p', id: 'fast', name: 'Fast' }],
+      total: 1,
+    })
+    agent.emit({ type: 'StatusChange', status: 'idle', detail: 'after-second' })
+    await second.waitFor((events) =>
+      events.some(
+        (event) =>
+          event.type === 'agent' &&
+          event.event.type === 'ModelChoices' &&
+          event.event.requestId === 'q-shared',
+      ),
+    )
+    await first.waitFor((events) =>
+      events.some(
+        (event) =>
+          event.type === 'agent' &&
+          event.event.type === 'StatusChange' &&
+          event.event.detail === 'after-second',
+      ),
+    )
+    await observer.waitFor((events) =>
+      events.some(
+        (event) =>
+          event.type === 'agent' &&
+          event.event.type === 'StatusChange' &&
+          event.event.detail === 'after-second',
+      ),
+    )
+    const secondChoices = second.events.filter(
+      (event) => event.type === 'agent' && event.event.type === 'ModelChoices',
+    )
+    expect(secondChoices).toHaveLength(1)
+    expect(secondChoices[0]).toMatchObject({
+      type: 'agent',
+      id: ws.id,
+      event: { type: 'ModelChoices', requestId: 'q-shared', rows: [{ id: 'fast' }] },
+    })
+    expect(
+      first.events.filter(
+        (event) => event.type === 'agent' && event.event.type === 'ModelChoices',
+      ),
+    ).toHaveLength(1)
+    expect(
+      observer.events.filter(
+        (event) => event.type === 'agent' && event.event.type === 'ModelChoices',
+      ),
+    ).toEqual([])
+
+    const late = openSocket(server.url)
+    await late.opened
+    await late.waitFor((events) =>
+      events.some(
+        (event) =>
+          event.type === 'agent' &&
+          event.event.type === 'StatusChange' &&
+          event.event.detail === 'after-second',
+      ),
+    )
+    expect(
+      late.events.some(
+        (event) => event.type === 'agent' && event.event.type === 'ModelChoices',
+      ),
+    ).toBe(false)
+
+    late.ws.close()
+    observer.ws.close()
+    second.ws.close()
+    first.ws.close()
+  })
+
+  test('latest agent state survives the capped replay stream while action results skip replay', async () => {
+    const fake = makeFakeDeps()
+    const { server } = await boot(fake.deps)
+    const spawned = await api(server.url, '/api/spawn', 'POST', { driver: 'omp-rpc' })
+    expect(spawned.status).toBe(200)
+    const ws = spawned.data as Workstream
+    const agent = fake.agents.get(ws.id)!
+
+    agent.emit({
+      type: 'AgentState',
+      model: { provider: 'p', id: 'old', name: 'Old' },
+      thinkingLevel: 'high',
+      configuredThinkingLevel: 'high',
+      thinkingLevels: ['off', 'high'],
+      contextUsage: { tokens: 1, contextWindow: 100, percent: 1 },
+    })
+    agent.emit({
+      type: 'AgentState',
+      model: { provider: 'p', id: 'new', name: 'New' },
+      thinkingLevel: 'low',
+      configuredThinkingLevel: 'low',
+      thinkingLevels: ['off', 'low'],
+      contextUsage: { tokens: 2, contextWindow: 100, percent: 2 },
+    })
+    agent.emit({ type: 'AgentActionResult', requestId: 'action-1', ok: true })
+    for (let index = 0; index < 520; index++) {
+      agent.emit({ type: 'AssistantDelta', text: 'x' })
+    }
+    agent.emit({ type: 'AgentActionResult', requestId: 'action-2', ok: true })
+
+    const late = openSocket(server.url)
+    await late.opened
+    await late.waitFor((events) =>
+      events.some(
+        (event) =>
+          event.type === 'agent' &&
+          event.event.type === 'AgentState' &&
+          event.event.model?.id === 'new',
+      ),
+    )
+    const states = late.events.filter(
+      (event) => event.type === 'agent' && event.event.type === 'AgentState',
+    )
+    expect(states).toHaveLength(1)
+    expect(states[0]).toMatchObject({
+      type: 'agent',
+      id: ws.id,
+      event: { model: { id: 'new' }, thinkingLevel: 'low' },
+    })
+    expect(
+      late.events.some(
+        (event) => event.type === 'agent' && event.event.type === 'AgentActionResult',
+      ),
+    ).toBe(false)
+    late.ws.close()
   })
 
   test('discard closes the agent, cleans the checkout, and archives the workstream', async () => {

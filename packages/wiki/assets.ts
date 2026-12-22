@@ -26,6 +26,7 @@ const MIME_BY_EXT: Readonly<Record<string, string>> = {
   ico: 'image/x-icon',
   pdf: 'application/pdf',
   json: 'application/json',
+  jsonl: 'text/plain',
   md: 'text/markdown',
   markdown: 'text/markdown',
   txt: 'text/plain',
@@ -40,9 +41,20 @@ const MIME_BY_EXT: Readonly<Record<string, string>> = {
   yaml: 'application/yaml',
   yml: 'application/yaml',
   mp4: 'video/mp4',
+  m4v: 'video/mp4',
   webm: 'video/webm',
+  ogv: 'video/ogg',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
   mov: 'video/quicktime',
+  mpeg: 'video/mpeg',
+  mpg: 'video/mpeg',
   mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  opus: 'audio/ogg',
+  oga: 'audio/ogg',
+  weba: 'audio/webm',
   wav: 'audio/wav',
   ogg: 'audio/ogg',
   flac: 'audio/flac',
@@ -189,10 +201,12 @@ function assetIo<A, E>(operation: string, target: string, effect: Effect.Effect<
   })
 }
 
-/**
- * Absolute path of an asset's content-addressed blob under `.cairn/assets`.
- */
 export function assetPath(hub: Hub, asset: Asset): string {
+  if (asset.transcript) {
+    if (!/^[a-f0-9]{32}$/.test(asset.id)) throw new Error('Invalid transcript ID')
+    const extension = asset.mime === 'text/markdown' ? 'md' : 'jsonl'
+    return join(hub.root, '.cairn', 'transcripts', `${asset.id}.${extension}`)
+  }
   const sha = asset.sha256.toLowerCase()
   return join(hub.root, '.cairn', 'assets', `${sha}.${extensionFor(asset.filename, asset.mime)}`)
 }
@@ -213,6 +227,7 @@ export async function attachAsset(
     const path = yield* Path.Path
     const sha256 = yield* Effect.sync(() => createHash('sha256').update(bytes).digest('hex'))
     const existing = hub.assets().find((asset) => asset.sha256.toLowerCase() === sha256)
+    if (existing?.transcript) return existing
     const mime = existing?.mime ?? detectMime(filename, bytes)
     const ext = extensionFor(existing?.filename ?? filename, mime)
     const directory = path.join(hub.root, '.cairn', 'assets')
@@ -226,7 +241,13 @@ export async function attachAsset(
       yield* assetIo('attachAsset', destination, fs.rename(temporary, destination))
     }
 
-    if (existing !== undefined) return existing
+    function indexText(asset: Asset) {
+      if (mime.startsWith('text/') || mime === 'application/json') {
+        hub.indexArtifactText(asset.id, new TextDecoder().decode(bytes.subarray(0, 128 * 1024)))
+      }
+      return asset
+    }
+    if (existing !== undefined) return indexText(existing)
 
     const dimensions = imageDimensions(mime, bytes)
     let id = sha256
@@ -248,7 +269,7 @@ export async function attachAsset(
       created_by: creator,
       created_at: Date.now(),
     }
-    return yield* Effect.sync(() => hub.saveAsset(asset))
+    return yield* Effect.sync(() => indexText(hub.saveAsset(asset)))
   })
   return runWikiEffect(program)
 }

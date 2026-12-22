@@ -28,6 +28,7 @@ function baseState(tiles: Tile[] = []): ProjectState {
       name: 'default',
       viewport: { x: 12, y: -8, zoom: 1.25 },
       tiles,
+      groups: [],
     },
     pages: [
       {
@@ -135,7 +136,7 @@ describe('refresh and state decoding', () => {
 
   test('rejects invalid project state instead of corrupting the store', async () => {
     const invalid = {
-      canvas: { id: 'default', name: 'x', viewport: { x: 0, y: 0, zoom: 1 }, tiles: 'nope' },
+      canvas: { id: 'default', name: 'x', viewport: { x: 0, y: 0, zoom: 1 }, tiles: 'nope', groups: [] },
     }
     globalThis.fetch = (async () => jsonResponse(invalid)) as unknown as typeof fetch
     await expect(refresh()).rejects.toThrow('invalid project state')

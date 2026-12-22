@@ -1,9 +1,12 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte'
   import type { Tile } from '../../../../packages/shared'
   import AgentTile from './AgentTile.svelte'
   import ArtboardTile from './ArtboardTile.svelte'
   import BoardTile from './BoardTile.svelte'
+  import QcsTile from './QcsTile.svelte'
   import DiffTile from './DiffTile.svelte'
+  import MediaTile from './MediaTile.svelte'
   import PageTile from './PageTile.svelte'
   import TerminalTile from './TerminalTile.svelte'
   import TicketBoardTile from './TicketBoardTile.svelte'
@@ -13,18 +16,23 @@
     tile: Tile
     focused: boolean
     zoom: number
+    agentHeader?: Snippet
   }
 
-  let { tile, focused, zoom }: Props = $props()
+  let { tile, focused, zoom, agentHeader = $bindable() }: Props = $props()
 </script>
 
 <div class={['tile-content', focused && 'is-focused']} data-kind={tile.kind} data-tile-id={tile.id}>
   {#if tile.kind === 'agent'}
-    <AgentTile {tile} {focused} {zoom} />
+    <AgentTile {tile} {focused} {zoom} bind:agentHeader />
   {:else if tile.kind === 'terminal'}
-    <TerminalTile {tile} {focused} {zoom} />
+    <TerminalTile {tile} />
   {:else if tile.kind === 'page'}
     <PageTile {tile} {focused} {zoom} />
+  {:else if tile.kind === 'artboard' && tile.target_ref.startsWith('art://')}
+    {#key tile.target_ref}
+      <MediaTile tileId={tile.id} assetId={tile.target_ref.slice(6)} />
+    {/key}
   {:else if tile.kind === 'artboard'}
     <ArtboardTile {tile} {focused} {zoom} />
   {:else if tile.kind === 'ticket' || tile.kind === 'ticket_board'}
@@ -33,6 +41,8 @@
     <DiffTile {tile} {focused} {zoom} />
   {:else if tile.kind === 'timeline'}
     <TimelineTile {tile} {focused} {zoom} />
+  {:else if tile.kind === 'qcs'}
+    <QcsTile {tile} {focused} {zoom} />
   {:else if tile.kind === 'board'}
     <BoardTile {tile} {focused} {zoom} />
   {:else}
@@ -58,7 +68,6 @@
     font-size: var(--fs-md);
     line-height: 1.45;
     text-align: left;
-    color-scheme: dark;
   }
 
   .tile-content *,
@@ -83,8 +92,7 @@
   .tile-content:not(.is-focused) :global(.tile-head .title-wrap > .icon),
   .tile-content:not(.is-focused) :global(.tile-head .page-title),
   .tile-content:not(.is-focused) :global(.tile-head .tile-title),
-  .tile-content:not(.is-focused) :global(.tile-head .ws-name),
-  .tile-content:not(.is-focused) :global(.tile-head .agent-name) {
+  .tile-content:not(.is-focused) :global(.tile-head .ws-name) {
     display: none;
   }
 

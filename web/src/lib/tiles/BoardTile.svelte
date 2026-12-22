@@ -1,8 +1,19 @@
+<script module lang="ts">
+  let boardName = $state('')
+  try { boardName = localStorage.getItem('cairn:board-name') ?? '' } catch {}
+</script>
+
 <script lang="ts">
+  import { tick } from 'svelte'
   import type { AgentMessage, Tile } from '../../../../packages/shared'
-  import { state as projectState, api, refresh } from '../store'
-  import LinkText from './LinkText.svelte'
-  import { errorText, formatDateTime, formatTime } from './util'
+  import Icon from '../canvas/Icon.svelte'
+  import Button from '../design/Button.svelte'
+  import { api, notify, refresh, saveTile, state as projectState } from '../store'
+  import AgentReply from './AgentReply.svelte'
+  import { attachOnTransfer, uploadFiles, type DraftFile } from './attachments'
+  import DraftFiles from './DraftFiles.svelte'
+  import AttachmentPicker from './AttachmentPicker.svelte'
+  import { errorText, formatDateLabel } from './util'
 
   interface Props {
     tile: Tile
@@ -10,163 +21,345 @@
     zoom?: number
   }
 
-  let { tile, focused = false }: Props = $props()
-
-  let overrideChannel = $state<string | null>(null)
-  let composer = $state('')
-  let sending = $state(false)
-  let error = $state('')
-  let stick = $state(true)
-  let scroller = $state<HTMLDivElement | null>(null)
-
-  const ui = { base: '' }
-
-  function normalizeChannel(ref: string): string {
-    const trimmed = ref.trim()
-    if (!trimmed) return '#general'
-    return trimmed.startsWith('#') ? trimmed : `#${trimmed}`
+  interface Draft {
+    text: string
+    reply: AgentMessage | null
+    recalled: string | null
+    sending: boolean
+    files: DraftFile[]
   }
 
-  const baseChannel = $derived(normalizeChannel(tile.target_ref))
+  let { tile, focused = false }: Props = $props()
+  let drafts = $state<Record<string, Draft>>({})
+  let creating = $state(false)
+  let channelName = $state('')
+  let channelInput = $state<HTMLInputElement>()
+  let composer: HTMLTextAreaElement
+  let scroller: HTMLDivElement
+  let history: HTMLDivElement
+  let following = $state(true)
+  let lastSeen = $state(0)
+  let pinnedTop = 0
+  let copied = $state<number | null>(null)
+
+  const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
+
+  function channelRef(name: string): string {
+    return `#${name.trim().replace(/^#+/, '').trim() || 'general'}`
+  }
+
+  const channel = $derived(channelRef(tile.target_ref))
   const allMessages = $derived($projectState?.messages ?? [])
-
   const channels = $derived.by(() => {
-    const set = new Set<string>(['#general', baseChannel])
-    if (overrideChannel) set.add(overrideChannel)
+    const names = new Set(['#general', channel, ...Object.keys(drafts)])
+    for (const board of $projectState?.canvas.tiles ?? []) {
+      if (board.kind === 'board') names.add(channelRef(board.target_ref))
+    }
     for (const message of allMessages) {
-      if (message.to_target.startsWith('#')) set.add(message.to_target)
+      if (message.to_target.startsWith('#')) names.add(message.to_target)
     }
-    return Array.from(set).sort()
+    return [...names].sort()
   })
-
-  const channel = $derived(overrideChannel && channels.includes(overrideChannel) ? overrideChannel : baseChannel)
-
-  const messages = $derived.by(() =>
-    allMessages
-      .filter((message) => message.to_target === channel)
-      .sort((a, b) => a.ts - b.ts || a.id - b.id),
+  const messages = $derived(
+    allMessages.filter((message) => message.to_target === channel).sort((a, b) => a.ts - b.ts || a.id - b.id),
   )
+  const draft = $derived(drafts[channel])
+  let naming = $state(false)
+  const author = $derived(boardName ? `human:${boardName}` : 'human')
+  const recallable = $derived(messages.findLast((message) => message.from_ws === author))
+  const unread = $derived(following ? 0 : messages.length - 1 - messages.findLastIndex((message) => message.id === lastSeen))
 
-  const boardMessages = $derived(messages)
-
-  $effect(() => {
-    const base = baseChannel
-    if (ui.base !== base) {
-      ui.base = base
-      overrideChannel = null
-      stick = true
-    }
+  $effect.pre(() => {
+    drafts[channel] ??= { text: '', reply: null, recalled: null, sending: false, files: [] }
+    following = true
   })
 
   $effect(() => {
-    const active = channel
-    const count = boardMessages.length
-    const lastId = count > 0 ? (boardMessages[count - 1]?.id ?? 0) : 0
-    void active
-    void count
-    void lastId
-    if (!stick) return
-    const frame = requestAnimationFrame(() => {
-      if (scroller) scroller.scrollTop = scroller.scrollHeight
+    const observer = new ResizeObserver(() => {
+      if (following) jumpToEnd()
+      else handleScroll()
     })
-    return () => cancelAnimationFrame(frame)
+    observer.observe(scroller)
+    observer.observe(history)
+    return () => observer.disconnect()
   })
 
-  function handleScroll(event: Event): void {
-    const el = event.currentTarget instanceof HTMLDivElement ? event.currentTarget : null
-    if (!el) return
-    stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+  $effect(() => {
+    if (focused) composer.focus({ preventScroll: true })
+  })
+
+  $effect(() => {
+    if (copied === null) return
+    const timer = setTimeout(() => (copied = null), 1500)
+    return () => clearTimeout(timer)
+  })
+
+  function jumpToEnd(): void {
+    following = true
+    scroller.scrollTop = scroller.scrollHeight
+    pinnedTop = scroller.scrollTop
+  }
+
+  function handleScroll(): void {
+    if (following && scroller.scrollTop === pinnedTop) return
+    const atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 20
+    if (following && !atEnd) lastSeen = messages.at(-1)?.id ?? 0
+    following = atEnd
+  }
+
+  async function switchChannel(next: string): Promise<void> {
+    creating = false
+    channelName = ''
+    if (next !== channel) {
+      saveTile({ ...tile, target_ref: next }).catch((error) => notify(`Could not open ${next}: ${errorText(error)}`))
+    }
+    await tick()
+    jumpToEnd()
+    composer.focus({ preventScroll: true })
+  }
+
+  function sender(message: AgentMessage): string {
+    return message.from_ws === 'human' ? 'You' : message.from_ws.replace(/^human:/, '')
+  }
+
+  function agentColor(name: string): string {
+    const colors = ['--info', '--ok', '--warn']
+    let hash = 0
+    for (const character of name) hash = (hash * 31 + character.charCodeAt(0)) | 0
+    return `var(${colors[Math.abs(hash) % colors.length]})`
+  }
+
+  function quote(message: AgentMessage): string {
+    const author = message.from_ws.replace(/\s+/g, ' ').replace(/[\\`*_[\]<>]/g, '\\$&')
+    const body = message.body.replace(/\r\n?/g, '\n').replace(/^/gm, '> ')
+    return `> **${author}**\n${body}\n\n`
+  }
+
+  async function copy(message: AgentMessage): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(message.body)
+      copied = message.id
+    } catch (error) {
+      notify(`Could not copy note: ${errorText(error)}`)
+    }
+  }
+
+  function cancelContext(): void {
+    if (draft.recalled === draft.text) draft.text = ''
+    draft.recalled = null
+    draft.reply = null
+    composer.focus({ preventScroll: true })
+  }
+
+  function addFiles(list: FileList) {
+    if (draft.sending) return
+    for (const file of Array.from(list)) draft.files.push({ file })
+    composer.focus({ preventScroll: true })
   }
 
   async function sendMessage(): Promise<void> {
-    const body = composer.trim()
-    if (!body || sending) return
-    sending = true
-    error = ''
+    const pending = draft
+    const to = channel
+    const text = pending.text.trim()
+    if ((!text && !pending.files.length) || pending.sending) return
+    pending.sending = true
+    composer.focus({ preventScroll: true })
     try {
-      await api<AgentMessage>('/api/messages', 'POST', { to: channel, body })
-      composer = ''
-      stick = true
-      await refresh()
-    } catch (err) {
-      error = errorText(err)
+      const attachments = await uploadFiles(pending.files, true)
+      const content = [text, attachments].filter(Boolean).join('\n\n')
+      const body = pending.reply ? quote(pending.reply) + content : content
+      await api<AgentMessage>('/api/messages', 'POST', { to, body, name: boardName || undefined })
+      pending.files = []
+      pending.text = ''
+      pending.reply = null
+      pending.recalled = null
+    } catch (error) {
+      notify(`Could not send to ${to}: ${errorText(error)}`)
+      return
     } finally {
-      sending = false
+      pending.sending = false
     }
+    await refresh().catch((error) => notify(`Note sent, but refresh failed: ${errorText(error)}`))
   }
 
   function onComposerKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    if (event.isComposing || draft.sending) return
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       void sendMessage()
+    } else if (event.key === 'Escape' && (draft.reply || draft.recalled !== null)) {
+      event.preventDefault()
+      cancelContext()
+    } else if (event.key === 'ArrowUp' && !draft.text && !draft.reply && recallable && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault()
+      draft.recalled = draft.text = recallable.body
+      void tick().then(() => composer.setSelectionRange(composer.value.length, composer.value.length))
     }
   }
 </script>
 
-<div class="board-tile {focused ? 'is-focused' : ''}" data-channel={channel}>
-  <header class="tile-head">
-    <div class="title-wrap">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M2.5 3h7.5v5.5H6L3.5 10.5V8.5H2.5V3Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
-        <path d="M6.5 9.5h7V13l-2-1.5H8.5L6.5 13V9.5Z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" />
-      </svg>
-      <span class="tile-title">Board</span>
-      <span class="badge">{messages.length}</span>
-    </div>
-    <label class="channel-field">
-      <span>Channel</span>
-      <select
-        value={channel}
-        aria-label="Board channel"
-        onchange={(event) => {
-          overrideChannel = event.currentTarget.value
-          stick = true
+{#snippet portrait(name: string)}
+  <span class="portrait" style:--ink={name === 'human' ? 'var(--accent)' : agentColor(name)} aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="currentColor" shape-rendering="crispEdges">
+      {#if name === 'human' || name.startsWith('human:')}
+        <path d="M3 4h3v2h2v2h8V6h2V4h3v14h-2v2H5v-2H3z" />
+        <path fill="var(--surface-raised)" d="M7 11h2v4H7zm8 0h2v4h-2zm-5 4h4v2h-4z" />
+      {:else}
+        <path d="M10 2h4v3h-1v2h6v2h2v3h2v4h-2v2h-2v2H5v-2H3v-2H1v-4h2V9h2V7h6V5h-1z" />
+        <path fill="var(--surface-raised)" d="M6 10h12v7H6z" />
+        <path d="M8 11h2v4H8zm6 0h2v4h-2z" />
+      {/if}
+    </svg>
+  </span>
+{/snippet}
+
+<div class={['board-tile', { focused }]} data-channel={channel} {@attach attachOnTransfer(addFiles)}>
+  <header>
+    {#if naming}
+      <form class="channel-form" onsubmit={event => {
+        event.preventDefault()
+        boardName = String(new FormData(event.currentTarget).get('name')).trim()
+        try { localStorage.setItem('cairn:board-name', boardName) } catch { notify('Name saved for this tab only.', 'info') }
+        naming = false
+      }}>
+        <input name="name" aria-label="Board display name" value={boardName} maxlength="40" placeholder="Your name on this board"
+          pattern={String.raw`\p{L}[\p{L}\p{M}\p{N}_. \-]{0,39}`} title="Start with a letter. Use letters, numbers, spaces, dots, underscores or dashes."
+          onkeydown={event => { if (event.key === 'Escape') naming = false }} />
+        <Button variant="ghost" size="compact" aria-label="Cancel" onclick={() => naming = false}><Icon name="close" /></Button>
+        <Button type="submit" variant="primary" size="compact" aria-label="Save display name"><Icon name="check" /></Button>
+      </form>
+    {:else if creating}
+      <form
+        class="channel-form"
+        onsubmit={(event) => {
+          event.preventDefault()
+          void switchChannel(channelRef(channelName))
         }}
       >
-        {#each channels as ch (ch)}
-          <option value={ch}>{ch}</option>
-        {/each}
-      </select>
-    </label>
+        <span aria-hidden="true">#</span>
+        <input
+          bind:this={channelInput}
+          bind:value={channelName}
+          placeholder="Channel name"
+          aria-label="Channel name"
+          onkeydown={(event) => {
+            if (event.key === 'Escape' && !event.isComposing) {
+              event.preventDefault()
+              void switchChannel(channel)
+            }
+          }}
+        />
+        <Button variant="ghost" size="compact" aria-label="Cancel" onclick={() => switchChannel(channel)}><Icon name="close" /></Button>
+        <Button type="submit" variant="primary" size="compact" aria-label="Open channel" disabled={!/[^#\s]/.test(channelName)}><Icon name="check" /></Button>
+      </form>
+    {:else}
+      <label class="channel-select" title="Switch channel">
+        <span aria-hidden="true" class="hash">#</span>
+        <strong>{channel.slice(1)}</strong>
+        <Icon name="collapse" size={14} />
+        <select aria-label="Board channel" value={channel} onchange={(event) => switchChannel(event.currentTarget.value)}>
+          {#each channels as name (name)}
+            <option value={name}>{name}{name !== channel && (drafts[name]?.text || drafts[name]?.files.length) ? ' · Draft' : ''}</option>
+          {/each}
+        </select>
+      </label>
+      <span class="count">{messages.length} {messages.length === 1 ? 'note' : 'notes'}</span>
+      <Button
+        variant="ghost"
+        class="new-channel"
+        aria-label="New channel"
+        title="New channel"
+        onclick={async () => {
+          creating = true
+          await tick()
+          channelInput?.focus({ preventScroll: true })
+        }}
+      >
+        <Icon name="plus" size={15} /><span>New channel</span>
+      </Button>
+      <button type="button" class="identity" title="Board display name · {boardName || 'You'}" aria-label="Set board display name"
+        onclick={async event => {
+          const header = event.currentTarget.parentElement
+          naming = true
+          await tick()
+          header?.querySelector('input')?.select()
+        }}>{boardName || 'You'}</button>
+    {/if}
   </header>
 
-  {#if error}
-    <div class="banner error" role="alert">
-      <span>{error}</span>
-      <button type="button" class="btn subtler" onclick={() => (error = '')}>Dismiss</button>
-    </div>
-  {/if}
-
-  <div
-    class="message-scroll {messages.length === 0 ? 'empty' : ''}"
-    bind:this={scroller}
-    onscroll={handleScroll}
-    aria-live="polite"
-    aria-label={`${channel} board messages`}
-  >
-    {#if messages.length === 0}
-      <div class="empty-state">
-        <svg class="empty-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 5h12v8H8l-3 2.5V13H4V5Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-          <path d="M8 8h5M8 10.5h3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-        </svg>
-        <p>No messages in {channel} yet.</p>
-        <p class="muted">Post an update or share links like #1, [[page]], @workstream.</p>
-      </div>
-    {:else}
-      {#each messages as message (message.id)}
-        <article class="board-msg from-{message.from_ws === 'human' ? 'human' : 'agent'} kind-{message.kind}">
-          <div class="msg-head">
-            <span class="avatar" aria-hidden="true">{(message.from_ws || '?').slice(0, 1).toUpperCase()}</span>
-            <span class="sender" title={`From ${message.from_ws}`}>{message.from_ws || 'unknown'}</span>
-            {#if message.kind !== 'msg'}
-              <span class="kind-tag">{message.kind}</span>
+  <div class="conversation">
+    <div
+      class="message-scroll"
+      bind:this={scroller}
+      onscroll={handleScroll}
+      role="log"
+      aria-label={`${channel} board messages`}
+    >
+      <div class="history" bind:this={history}>
+        {#each messages as message, index (message.id)}
+          {const previous = $derived(messages[index - 1])}
+          {const date = $derived(new Date(message.ts))}
+          {const stamp = $derived(timestamp.format(date))}
+          {const dayStart = $derived(!previous || new Date(previous.ts).toDateString() !== date.toDateString())}
+          {const runStart = $derived(
+            dayStart || previous.from_ws !== message.from_ws || previous.kind !== message.kind || message.ts - previous.ts >= 5 * 60_000
+          )}
+          {#if dayStart}
+            <div class="day">{formatDateLabel(message.ts)}</div>
+          {/if}
+          <article class={['board-msg', { runStart }]} aria-label={`${sender(message)}, ${stamp}`}>
+            {#if runStart}
+              <div class="avatar">{@render portrait(message.from_ws)}</div>
+              <div class="byline">
+                <strong title={message.from_ws}>{sender(message)}</strong>
+                {#if message.kind !== 'msg'}
+                  <span class="kind {message.kind}">{message.kind}</span>
+                {/if}
+                <time datetime={date.toISOString()} title={stamp}>{clock.format(date)}</time>
+              </div>
+            {:else if Math.floor(previous.ts / 60_000) !== Math.floor(message.ts / 60_000)}
+              <time class="minute" datetime={date.toISOString()} title={stamp}>{clock.format(date)}</time>
             {/if}
-            <time class="time" datetime={new Date(message.ts).toISOString()} title={formatDateTime(message.ts)}>{formatTime(message.ts)}</time>
+            <AgentReply text={message.body} />
+            <div class="actions">
+              <Button
+                variant="ghost"
+                size="compact"
+                aria-label="Quote reply"
+                title="Quote reply"
+                disabled={draft.sending}
+                onclick={() => {
+                  draft.reply = message
+                  draft.recalled = null
+                  composer.focus({ preventScroll: true })
+                }}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 5-7 6 7 6v-4c6 0 8 1 11 5 0-7-4-10-11-10z" /></svg>
+              </Button>
+              <Button variant="ghost" size="compact" aria-label="Copy note" title={copied === message.id ? 'Copied' : 'Copy note'} onclick={() => copy(message)}>
+                {#if copied === message.id}
+                  <Icon name="check" />
+                {:else}
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M15 5V3H5a2 2 0 0 0-2 2v10h2" /></svg>
+                {/if}
+              </Button>
+            </div>
+          </article>
+        {:else}
+          <div class="empty">
+            {@render portrait('human')}
+            <strong>Write the first note in {channel}</strong>
+            <span class="tip">Link a ticket with #1, a [[page]] or an @agent.</span>
           </div>
-          <div class="msg-body"><LinkText text={message.body} /></div>
-        </article>
-      {/each}
+        {/each}
+      </div>
+    </div>
+    {#if !following}
+      <button class="jump" onclick={jumpToEnd}>
+        <Icon name="collapse" size={15} />
+        {unread ? `${unread} new ${unread === 1 ? 'note' : 'notes'}` : 'Jump to latest'}
+      </button>
     {/if}
   </div>
 
@@ -177,342 +370,410 @@
       void sendMessage()
     }}
   >
-    <textarea
-      bind:value={composer}
-      onkeydown={onComposerKeydown}
-      rows="2"
-      placeholder={`Message ${channel}… (Enter to send, Shift+Enter for newline)`}
-      aria-label={`Message ${channel}`}
-    ></textarea>
-    <button type="submit" class="btn primary send-btn" disabled={sending || !composer.trim()}>{sending ? 'Sending…' : 'Send'}</button>
+    {#if draft.reply || draft.recalled !== null}
+      <div class="context">
+        {#if draft.reply}
+          <strong>Reply to {sender(draft.reply)}</strong><span>{draft.reply.body}</span>
+        {:else}
+          <strong>Last note</strong><span>Sends as a new note</span>
+        {/if}
+        <Button variant="ghost" size="compact" title="Cancel (Esc)" aria-label="Cancel" disabled={draft.sending} onclick={cancelContext}><Icon name="close" size={14} /></Button>
+      </div>
+    {/if}
+    <DraftFiles bind:files={draft.files} disabled={draft.sending} />
+    <div class="writing">
+      <AttachmentPicker add={addFiles} disabled={draft.sending} />
+      <textarea
+        bind:this={composer}
+        bind:value={draft.text}
+        onkeydown={onComposerKeydown}
+        rows="1"
+        enterkeyhint="send"
+        readonly={draft.sending}
+        placeholder={`Write in ${channel}…`}
+        aria-label={`Message ${channel}`}
+      ></textarea>
+      <Button type="submit" class="send" variant="primary" size="icon" aria-label="Send" title="Send (Enter)" disabled={draft.sending || (!draft.text.trim() && !draft.files.length)}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7" /></svg>
+      </Button>
+    </div>
+    <div class="hints">
+      <span>Markdown</span>
+      {#if recallable && !draft.text && !draft.reply}<span class="recall"><b>↑</b> recall</span>{/if}
+      <span><b>Shift + Enter</b> new line</span>
+      <span><b>Enter</b> send</span>
+    </div>
   </form>
 </div>
 
 <style>
   .board-tile {
+    --pad: 10px;
+    --gutter: 52px;
+    --column: 800px;
+    container: board / size;
     height: 100%;
-    width: 100%;
-    min-width: 0;
-    min-height: 0;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
     background: var(--surface);
     color: var(--text);
+    font-size: var(--fs-md);
   }
 
-  .tile-head {
+  .focused {
+    --pad: clamp(12px, 3vw, 32px);
+    --gutter: 62px;
+    font-size: var(--fs-lg);
+    background: var(--bg);
+  }
+
+  header, .history, .composer {
+    width: min(calc(100% - 2 * var(--pad)), var(--column));
+    margin-inline: auto;
+  }
+
+  header, .channel-form, .channel-select, .byline, .actions, .day, .context, .writing, .hints, .jump {
+    display: flex;
+    align-items: center;
+  }
+
+  header {
     flex: none;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    padding: 7px 10px;
-    border-bottom: 1px solid var(--border);
-    background: var(--surface-2);
+    height: clamp(38px, 9cqh, 62px);
+    border-bottom: 1px solid var(--border-faint);
+    --button-height: 28px;
   }
 
-  .title-wrap {
-    display: flex;
-    align-items: center;
-    gap: 6px;
+  .channel-select {
+    position: relative;
     min-width: 0;
-  }
-
-  .icon {
-    width: 14px;
-    height: 14px;
-    color: var(--text-2);
-    flex: none;
-  }
-
-  .tile-title {
-    font-weight: 650;
-    font-size: 13px;
-  }
-
-  .badge {
-    font-size: 10px;
-    color: var(--muted);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 1px 6px;
-    background: var(--bg);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .channel-field {
-    display: flex;
-    align-items: center;
     gap: 5px;
-    flex: none;
-    font-size: 11px;
+    padding: 5px 7px;
     color: var(--muted);
+    border-radius: var(--r-sm);
   }
 
-  .channel-field select {
-    font: inherit;
-    font-size: 11.5px;
-    padding: 3px 6px;
-    border-radius: 5px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--text);
-    max-width: 160px;
+  .channel-select:hover, .channel-select:focus-within {
+    background: var(--hover);
   }
 
-  .btn {
-    font: inherit;
-    font-size: 12px;
-    padding: 4px 10px;
-    border-radius: 5px;
-    border: 1px solid var(--border);
-    background: var(--surface-3);
-    color: var(--text);
+  .channel-select:has(:focus-visible) {
+    outline: 2px solid var(--accent);
+  }
+
+  .channel-select select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
     cursor: pointer;
-    line-height: 1.35;
+  }
+
+  .channel-select strong, .byline strong, .context strong, .context span {
+    overflow: hidden;
     white-space: nowrap;
-    flex: none;
-  }
-
-  .btn:hover:not(:disabled) {
-    border-color: var(--border-strong);
-    background: var(--surface-3);
-  }
-
-  .btn:focus-visible,
-  select:focus-visible,
-  textarea:focus-visible {
-    outline: 1.5px solid var(--accent);
-    outline-offset: 1px;
-  }
-
-  .btn:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
-  .btn.primary {
-    background: var(--text);
-    border-color: var(--text);
-    color: var(--bg);
+    text-overflow: ellipsis;
+    color: var(--text);
     font-weight: 650;
   }
 
-  .btn.primary:hover:not(:disabled) {
-    background: var(--text-bright);
-    border-color: var(--text-bright);
+  .hash, .channel-form > span {
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 1.17em;
   }
 
-  .btn.subtler {
+  .count, time, .day, .hints {
+    color: var(--muted);
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .identity {
+    max-width: 25%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 3px 8px;
+    color: var(--muted);
+    font: inherit;
+    font-size: var(--fs-xs);
+  }
+  .identity:hover { color: var(--accent); }
+
+  header :global(.new-channel) {
+    margin-left: auto;
+    padding: 0 7px;
+    gap: 4px;
+    font-size: var(--fs-sm);
+    color: var(--muted);
+  }
+
+  .channel-form {
+    gap: 5px;
+    width: 100%;
+    padding-inline-start: 7px;
+  }
+
+  input {
+    flex: 1;
+    min-width: 0;
     background: transparent;
-    padding: 2px 8px;
-    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
-    color: var(--danger);
+    border: 0;
+    border-bottom: 1px solid var(--accent-line);
+    outline: none;
+    padding-block: 4px;
   }
 
-  .banner {
-    flex: none;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 5px 10px;
-    font-size: 12px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .banner.error {
-    color: var(--danger);
-    background: var(--danger-soft);
-    border-color: color-mix(in oklab, var(--danger) 35%, transparent);
+  .conversation {
+    position: relative;
+    flex: 1;
+    min-height: 0;
   }
 
   .message-scroll {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    scrollbar-width: thin;
-    scrollbar-color: var(--border-strong) transparent;
+    height: 100%;
+    overflow: auto;
+    overscroll-behavior: contain;
+    outline-offset: -2px;
   }
 
-  .message-scroll.empty {
+  .history {
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+    padding-block: 6px 12px;
+  }
+
+  .day {
+    gap: 12px;
     justify-content: center;
+    margin-block: 10px 3px;
   }
 
-  .empty-state {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 5px;
-    padding: 18px 12px;
-    text-align: center;
-    color: var(--muted);
+  .day:first-child {
+    margin-top: auto;
+    padding-top: 6px;
   }
 
-  .empty-state p {
-    margin: 0;
-  }
-
-  .empty-icon {
-    width: 28px;
-    height: 28px;
-    opacity: 0.7;
-  }
-
-  .muted {
-    color: var(--muted);
-    font-size: 12px;
+  .day::before, .day::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border-faint);
   }
 
   .board-msg {
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    background: var(--bg);
-    padding: 7px 9px;
+    flex: none;
+    position: relative;
+    padding: 2px 6px 2px var(--gutter);
+    border-radius: var(--r-md);
+  }
+
+  .runStart {
+    margin-top: 0.6em;
+  }
+
+  .board-msg:hover, .board-msg:focus-within {
+    background: var(--hover);
+  }
+
+  .avatar, .actions, .minute {
+    position: absolute;
+    inset: 2px auto auto 0;
+    width: var(--gutter);
     display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-  }
-
-  .board-msg.from-human {
-    background: var(--surface-3);
-    border-color: var(--border-strong);
-  }
-
-  .board-msg.kind-blocker {
-    border-color: color-mix(in oklab, var(--danger) 45%, transparent);
-    background: var(--danger-soft);
-  }
-
-  .board-msg.kind-handoff {
-    border-color: color-mix(in oklab, var(--info) 40%, transparent);
-  }
-
-  .board-msg.kind-artifact {
-    border-color: color-mix(in oklab, var(--text-2) 40%, transparent);
-  }
-
-  .msg-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 11px;
-    flex-wrap: wrap;
-  }
-
-  .avatar {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: var(--surface-3);
-    border: 1px solid var(--border);
-    color: var(--text-2);
-    font-size: 9.5px;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
     justify-content: center;
-    flex: none;
   }
 
-  .from-human .avatar {
-    background: var(--surface-3);
-    border-color: var(--border-strong);
-    color: var(--info);
+  .portrait {
+    display: grid;
+    place-items: center;
+    width: 2.45em;
+    aspect-ratio: 1;
+    color: var(--ink);
+    background: color-mix(in oklab, var(--ink) 13%, var(--surface));
+    border: 1px solid color-mix(in oklab, var(--ink) 19%, transparent);
+    border-radius: 28%;
   }
 
-  .sender {
-    font-weight: 650;
-    color: var(--text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 200px;
+  .portrait svg {
+    width: 79%;
   }
 
-  .kind-tag {
-    font-size: 9.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--muted);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 0 5px;
+  .byline {
+    gap: 8px;
+    font-size: 0.96em;
+    line-height: 1.45;
+    margin-bottom: 1px;
   }
 
-  .kind-blocker .kind-tag {
-    color: var(--danger);
-    border-color: color-mix(in oklab, var(--danger) 40%, transparent);
-  }
-
-  .kind-handoff .kind-tag {
-    color: var(--info);
-    border-color: color-mix(in oklab, var(--info) 40%, transparent);
-  }
-
-  .kind-artifact .kind-tag {
-    color: var(--text-2);
-    border-color: color-mix(in oklab, var(--text-2) 40%, transparent);
-  }
-
-  .time {
+  .byline time {
     margin-left: auto;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-    flex: none;
   }
 
-  .msg-body {
-    font-size: 12.5px;
-    overflow-wrap: anywhere;
-  }
-
-  .composer {
-    flex: none;
-    display: flex;
-    gap: 7px;
-    align-items: flex-end;
-    padding: 8px 10px;
-    border-top: 1px solid var(--border);
-    background: var(--surface-2);
-  }
-
-  .composer textarea {
-    flex: 1;
-    min-width: 0;
-    resize: none;
-    min-height: 44px;
-    max-height: 140px;
-    padding: 6px 8px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--text);
-    font: inherit;
-    font-size: 12.5px;
-    line-height: 1.4;
-  }
-
-  .composer textarea::placeholder {
+  .minute {
+    font-size: 10px;
+    line-height: 2;
     color: var(--faint);
   }
 
-  .send-btn {
-    height: 30px;
+  .kind {
+    color: var(--info);
+    font-size: var(--fs-xs);
+    font-weight: 550;
   }
 
-  .board-tile.is-focused {
-    background: var(--bg);
+  .kind.blocker { color: var(--danger); }
+  .kind.artifact { color: var(--ok); }
+
+  .board-msg :global(.agent-reply) {
+    line-height: 1.48;
   }
 
-  .board-tile.is-focused .message-scroll {
-    padding-inline: max(12px, calc((100% - 760px) / 2));
+  .board-msg :global(.agent-reply blockquote) {
+    border-color: var(--accent-line);
+    font-size: 0.94em;
+  }
+
+  .board-msg :global(.ref-chip) {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .actions {
+    opacity: 0;
+    pointer-events: none;
+    top: 0;
+    bottom: auto;
+  }
+
+  .actions :global(.btn) {
+    --button-height: calc(var(--gutter) / 2 - 2px);
+  }
+
+  .runStart .actions { top: 5px; }
+  .board-msg:is(:hover, :focus-within) .actions { opacity: 1; pointer-events: auto; }
+  .board-msg:is(:hover, :focus-within) :is(.avatar, .minute) { visibility: hidden; }
+
+  .actions svg, .writing svg {
+    width: 15px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .empty {
+    margin: auto;
+    padding: 12px;
+    text-align: center;
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    overflow-wrap: anywhere;
+  }
+
+  .empty .portrait { font-size: 1.4em; margin-bottom: 5px; }
+  .tip { color: var(--muted); font-size: 0.92em; }
+
+  .jump {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    gap: 4px;
+    padding: 6px 12px;
+    border-radius: var(--r-pill);
+    border: 1px solid var(--border);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-art);
+    white-space: nowrap;
+    font-size: var(--fs-sm);
+    font-weight: 550;
+  }
+
+  .jump:hover { border-color: var(--accent-line); color: var(--accent); }
+
+  .composer {
+    flex: none;
+    margin-bottom: clamp(8px, 2.8cqh, 28px);
+    border-radius: var(--r-xl);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-raised);
+    box-shadow: 0 2px 6px rgb(0 0 0 / 0.04);
+    transition: border-color var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out);
+  }
+
+  .board-tile:global([data-dropping]) .composer { background: var(--accent-soft); border-color: var(--accent); }
+  .composer:focus-within {
+    border-color: var(--accent-line);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+
+  .context {
+    gap: 8px;
+    margin: 4px 6px 0 12px;
+    border-bottom: 1px solid var(--border-faint);
+    font-size: var(--fs-sm);
+  }
+
+  .context strong { color: var(--accent); max-width: 50%; flex: none; }
+  .context span { color: var(--muted); font-weight: 400; flex: 1; }
+
+  .writing {
+    align-items: flex-end;
+    padding: 6px;
+    gap: 5px;
+  }
+
+  textarea {
+    flex: 1;
+    min-width: 0;
+    resize: none;
+    field-sizing: content;
+    min-height: 32px;
+    max-height: min(35cqh, 12lh);
+    padding: 6px 0;
+    outline: none;
+    border: 0;
+    background: transparent;
+    line-height: 1.5;
+    caret-color: var(--accent);
+    overscroll-behavior: contain;
+  }
+
+  textarea::placeholder, input::placeholder { color: var(--faint); }
+  .writing :global(.send) { --button-height: 32px; border-radius: 9px; }
+  .writing :global(.send:disabled) { color: var(--muted); background: var(--surface-2); border-color: var(--border-faint); opacity: 1; box-shadow: none; }
+  .writing svg { width: 18px; stroke-width: 2.1; }
+
+  .hints {
+    gap: 16px;
+    padding: 0 12px 9px;
+  }
+
+  .hints span:first-child { margin-right: auto; }
+  .hints b { font-weight: 550; color: var(--text-2); }
+
+  @container board (width < 420px) {
+    header :global(.new-channel span), .recall { display: none; }
+    .hints { gap: 10px; }
+  }
+
+  @container board (width < 320px) or (height < 300px) {
+    .hints, .count { display: none; }
+  }
+
+  @container board (height < 190px) {
+    .empty .portrait, .empty > span { display: none; }
+    .history { padding-block: 2px; }
   }
 </style>

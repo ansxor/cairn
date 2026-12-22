@@ -10,7 +10,9 @@
     parseArtboard,
     serializeArtboard,
     type ArtItem,
+    type ArtStroke,
   } from './artboard'
+  import ArtboardDraw from './ArtboardDraw.svelte'
   import { errorText } from './util'
 
   interface Props {
@@ -22,8 +24,10 @@
   let { tile, focused = false, zoom = 1 }: Props = $props()
 
   let items = $state<ArtItem[]>([])
+  let strokes = $state<ArtStroke[]>([])
   let selected = $state<string[]>([])
   let loadedSlug = $state('')
+  let loadGen = $state(0)
   let pageRev = $state(-1)
   let pageTitle = $state('')
   let loading = $state(false)
@@ -79,6 +83,13 @@
       maxX = Math.max(maxX, item.x + item.w + 80)
       maxY = Math.max(maxY, item.y + item.h + 80)
     }
+    for (const stroke of strokes) {
+      const pad = Math.max(24, stroke.width + 24)
+      for (let index = 0; index + 1 < stroke.points.length; index += 2) {
+        maxX = Math.max(maxX, (stroke.points[index] ?? 0) + pad)
+        maxY = Math.max(maxY, (stroke.points[index + 1] ?? 0) + pad)
+      }
+    }
     return { w: maxX, h: maxY }
   })
 
@@ -104,6 +115,8 @@
       failState.key = ''
       if (!parsed.error) {
         items = parsed.doc.items
+        strokes = parsed.doc.strokes
+        loadGen += 1
         selected = selected.filter((id) => items.some((item) => item.id === id))
         if (selected.length !== 2) comparing = false
         saveState = 'idle'
@@ -111,6 +124,7 @@
         error = ''
       } else {
         items = []
+        strokes = []
         selected = []
         comparing = false
       }
@@ -136,9 +150,11 @@
       failState.key = ''
       loadingSlug.value = ''
       loadedSlug = ''
+      loadGen = 0
       pageRev = -1
       pageTitle = ''
       items = []
+      strokes = []
       selected = []
       comparing = false
       loadError = ''
@@ -204,7 +220,9 @@
       pageTitle = created.title
       pageRev = created.rev
       loadedSlug = slug
+      loadGen += 1
       items = []
+      strokes = []
       selected = []
       comparing = false
       schemaInvalid = false
@@ -226,7 +244,7 @@
     saveError = ''
     saveQueue.chain = saveQueue.chain.then(async () => {
       if (tile.target_ref !== targetSlug || !loadedSlug || pageRev < 0 || schemaInvalid) return
-      const body = serializeArtboard({ version: 1, items })
+      const body = serializeArtboard({ version: 1, items, strokes })
       try {
         const saved = await api<Page>('/api/page', 'POST', {
           slug: targetSlug,
@@ -271,6 +289,12 @@
       saveQueue.timer = null
     }
     enqueuePersist(saveQueue.summary)
+  }
+
+  function updateStrokes(next: ArtStroke[], summary: string, immediate = false): void {
+    strokes = next
+    if (immediate) saveNow(summary)
+    else scheduleSave(350, summary)
   }
 
   function patchItem(id: string, patch: Partial<ArtItem>): void {
@@ -525,40 +549,25 @@
 </script>
 
 <div class="artboard-tile {focused ? 'is-focused' : ''}" data-artboard={tile.target_ref}>
-  <header class="tile-head">
-    <div class="title-wrap">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-        <rect x="2" y="2.5" width="12" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.2" />
-        <circle cx="5.8" cy="6" r="1.2" fill="currentColor" />
-        <path d="m3.5 11.5 3-3 2.2 2 1.8-1.6 2.2 2.6" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" />
-      </svg>
-      <span class="page-title" title={tile.target_ref}>{pageTitle || tile.target_ref || 'Artboard'}</span>
-      {#if loadedSlug}<span class="badge">{items.length} {items.length === 1 ? 'item' : 'items'}</span>{/if}
-    </div>
+  {#snippet actions()}
     <div class="head-actions">
       {#if uploading}<span class="status-text" role="status">Uploading…</span>{/if}
       {#if saveState === 'saving'}<span class="status-text" role="status">Saving…</span>{/if}
       {#if saveState === 'saved'}<span class="status-text saved" role="status">Saved</span>{/if}
-      {#if loadedSlug && !schemaInvalid}
-        <button
-          type="button"
-          class="btn"
-          disabled={uploading}
-          onclick={() => fileInput?.click()}
-        >Add image</button>
-        {#if selected.length === 2}
-          <button
-            type="button"
-            class="btn"
-            aria-pressed={comparing}
-            onclick={() => {
-              comparing = !comparing
-            }}
-          >{comparing ? 'Close compare' : 'Compare'}</button>
-        {/if}
+      <button type="button" class="btn add-image" title="Add image" aria-label="Add image" disabled={uploading} onclick={() => fileInput?.click()}>
+        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25">
+          <rect x="1.5" y="2" width="13" height="12" rx="2" />
+          <circle cx="5.5" cy="6" r="1.35" />
+          <path d="m2 12 3-3 2.5 2 3.5-4 3 3" />
+        </svg>
+      </button>
+      {#if selected.length === 2}
+        <button type="button" class="btn" aria-pressed={comparing} onclick={() => comparing = !comparing}>
+          {comparing ? 'Close compare' : 'Compare'}
+        </button>
       {/if}
     </div>
-  </header>
+  {/snippet}
 
   {#if saveError}
     <div class="banner error" role="alert">
@@ -574,6 +583,9 @@
   {/if}
 
   {#if loadedSlug && !schemaInvalid}
+    {#key `${loadedSlug}:${loadGen}`}
+    <ArtboardDraw {strokes} {actions} hasImages={items.length > 0} onChange={updateStrokes}>
+    {#snippet children(layer)}
     <div
       class="stage-scroll"
       role="group"
@@ -623,12 +635,7 @@
             ></button>
           </div>
         {/each}
-        {#if items.length === 0}
-          <div class="empty-hint">
-            <p>Drop images here or use “Add image”.</p>
-            <p class="muted">Drag to move, select two with Shift for side-by-side compare.</p>
-          </div>
-        {/if}
+        {@render layer()}
       </div>
       {#if dragOver}
         <div class="drop-overlay" aria-hidden="true"><span>Drop to add artwork</span></div>
@@ -658,6 +665,11 @@
       {/if}
     </div>
 
+    {/snippet}
+    </ArtboardDraw>
+    {/key}
+
+    {#if selected.length > 0}
     <footer class="inspector">
       {#if singleItem}
         <div class="inspector-fields">
@@ -695,10 +707,9 @@
         </div>
       {:else if selected.length === 2}
         <span class="muted">2 items selected — use Compare to view them side by side.</span>
-      {:else}
-        <span class="muted">Select an image to annotate, drag to move, Shift-click two to compare.</span>
       {/if}
     </footer>
+    {/if}
 
     <input
       bind:this={fileInput}
@@ -745,55 +756,18 @@
     color: var(--text);
   }
 
-  .tile-head {
-    flex: none;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 7px 10px;
-    border-bottom: 1px solid var(--border);
-    background: var(--surface-2);
-  }
-
-  .title-wrap {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    flex: 1;
-  }
-
-  .icon {
-    width: 14px;
-    height: 14px;
-    color: var(--text-2);
-    flex: none;
-  }
-
-  .page-title {
-    font-weight: 650;
-    font-size: 13px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
-  }
-
-  .badge {
-    flex: none;
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--muted);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 1px 6px;
-    background: var(--bg);
-    white-space: nowrap;
+  .btn.add-image {
+    padding: 0;
+    background: none;
+    border: none;
+    display: grid;
+    place-items: center;
+    width: 25px;
+    height: 25px;
   }
 
   .head-actions {
+    margin-left: auto;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -888,12 +862,11 @@
 
   .stage-scroll {
     position: relative;
+    container-type: inline-size;
     flex: 1;
     min-height: 0;
     overflow: auto;
-    background:
-      radial-gradient(circle at 1px 1px, var(--border) 1px, transparent 0) 0 0 / 22px 22px,
-      var(--bg);
+    background: white;
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
   }
@@ -909,12 +882,12 @@
     border-radius: 7px;
     border: 1px solid var(--border);
     background: var(--surface-2);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    box-shadow: var(--shadow-art);
   }
 
   .art-item.selected {
     border-color: var(--accent);
-    box-shadow: 0 0 0 1px var(--accent), 0 8px 22px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 0 0 1px var(--accent), var(--shadow-art-selected);
   }
 
   .art-open {
@@ -964,7 +937,7 @@
     bottom: 0;
     padding: 3px 7px;
     font-size: 11px;
-    color: var(--text);
+    color: var(--on-scrim);
     background: linear-gradient(transparent, var(--scrim));
     text-align: left;
     overflow: hidden;
@@ -1002,24 +975,6 @@
     background: linear-gradient(135deg, transparent 45%, var(--accent) 45%);
     cursor: nwse-resize;
     touch-action: none;
-  }
-
-  .empty-hint {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    color: var(--text);
-    text-align: center;
-    padding: 20px;
-    pointer-events: none;
-  }
-
-  .empty-hint p {
-    margin: 0;
   }
 
   .muted {

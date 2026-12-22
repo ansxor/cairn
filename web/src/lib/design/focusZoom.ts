@@ -3,7 +3,7 @@
  * full-viewport frame in one DOM update; these helpers make that swap read as a zoom.
  *
  *   in:  the full-size tile is revealed by an expanding clip from its old on-canvas rect,
- *        so content is laid out at final size immediately (no stretched text, xterm fits once).
+ *        so content is laid out at final size immediately (no stretched text, terminal fits once).
  *   out: classic FLIP — the tile starts at the full viewport and settles into its rect.
  */
 

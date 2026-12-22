@@ -34,8 +34,9 @@ export async function startPtyDriver(options: AgentOptions, emit: (event: AgentE
 
   const envOverrides = {
     ...cairnEnv(options),
-    TERM: process.env.TERM || 'xterm-256color',
-    COLORTERM: process.env.COLORTERM || 'truecolor',
+    TERM: 'xterm-256color',
+    TERM_PROGRAM: 'ghostty',
+    COLORTERM: 'truecolor',
   }
   const env = Object.entries(envOverrides).map(([key, value]) => ({ key, value }))
 
@@ -105,7 +106,7 @@ export async function startPtyDriver(options: AgentOptions, emit: (event: AgentE
         case 'input':
           if (command.text.length > 0) {
             try {
-              session.write(command.text)
+              session.write(command.binary ? Buffer.from(command.text, 'latin1') : command.text)
             } catch {
               // Process exited; exit callback reports lifecycle.
             }

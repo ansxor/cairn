@@ -1,6 +1,6 @@
 /// <reference types="bun" />
 import { describe, expect, test } from 'bun:test'
-import type { ProjectState, Tile, TileKind } from '../../../../packages/shared'
+import { TILE_KINDS as supportedKinds, type ProjectState, type Tile } from '../../../../packages/shared'
 import { MIN_TILE_H, MIN_TILE_W, TILE_HEADER_H } from './math'
 import {
   TILE_KINDS,
@@ -31,6 +31,7 @@ function emptyState(tiles: Tile[] = []): ProjectState {
       name: 'default',
       viewport: { x: 0, y: 0, zoom: 1 },
       tiles,
+      groups: [],
     },
     pages: [
       {
@@ -103,21 +104,7 @@ describe('tile kind metadata', () => {
   test('lists every tile kind once and default sizes satisfy minimums', () => {
     const kinds = TILE_KINDS.map((info) => info.kind)
     expect(new Set(kinds).size).toBe(kinds.length)
-    expect(kinds.sort()).toEqual(
-      (
-        [
-          'agent',
-          'terminal',
-          'page',
-          'ticket',
-          'ticket_board',
-          'diff',
-          'timeline',
-          'artboard',
-          'board',
-        ] as TileKind[]
-      ).sort(),
-    )
+    expect(kinds.sort()).toEqual([...supportedKinds].sort())
     for (const kind of kinds) {
       const size = defaultTileSize(kind)
       expect(size.w).toBeGreaterThanOrEqual(MIN_TILE_W)
@@ -188,7 +175,7 @@ describe('tile ordering and links', () => {
     for (const link of links) expect(link.d.startsWith('M ')).toBe(true)
   })
 
-  test('computeTileLinks ignores unrelated tiles and uses the drag preview rect', () => {
+  test('computeTileLinks ignores unrelated tiles and uses drag preview rects', () => {
     const tiles = [tile({ id: 'agent', kind: 'agent', target_ref: 'other' })]
     expect(computeTileLinks(emptyState(tiles))).toEqual([])
 
@@ -199,8 +186,7 @@ describe('tile ordering and links', () => {
     const still = computeTileLinks(emptyState(linkedTiles))
     expect(still.length).toBe(1)
     const moved = computeTileLinks(emptyState(linkedTiles), {
-      tileId: 'agent',
-      rect: { x: 0, y: 200, w: 400, h: 300 },
+      agent: { x: 0, y: 200, w: 400, h: 300 },
     })
     expect(moved[0].d).not.toBe(still[0].d)
     expect(moved[0].d).toContain('M 200 350 ')

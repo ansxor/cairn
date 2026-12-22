@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import Button from '../design/Button.svelte'
+  import Modal from '../design/Modal.svelte'
   import type { ProjectState, SearchHit } from '../../../../packages/shared'
   import { errorMessage, search } from '../store'
   import Icon from './Icon.svelte'
@@ -33,7 +34,6 @@
   let loading = $state(false)
   let error = $state<string | null>(null)
   let activeIndex = $state(0)
-  let inputEl = $state<HTMLInputElement | null>(null)
   let listEl = $state<HTMLDivElement | null>(null)
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
@@ -43,7 +43,7 @@
   const text = $derived((commandMode ? query.trimStart().slice(1) : query).trim())
 
   const tileItems = $derived(
-    orderedTiles(project.canvas.tiles).map((tile, index): Item => {
+    orderedTiles(project.canvas.tiles).map((tile): Item => {
       const meta = tileMeta(tile, project)
       return {
         key: `tile:${tile.id}`,
@@ -51,7 +51,6 @@
         icon: tile.kind,
         title: meta.label,
         sub: meta.sub,
-        keys: index < 9 ? ['Alt', String(index + 1)] : undefined,
         revealable: true,
         run: (reveal) =>
           reveal ? onreveal(tile.id) : onpick({ kind: 'tile', ref: tile.id, title: meta.label, snippet: meta.sub }),
@@ -108,13 +107,15 @@
     page: 'Pages',
     ticket: 'Tickets',
     commit: 'Commits',
+    artifact: 'Artifacts',
     tile: 'Tiles',
   }
 
   const HIT_ICON: Record<SearchHit['kind'], IconName> = {
     page: 'page',
     ticket: 'ticket',
-    commit: 'timeline',
+    commit: 'commits',
+    artifact: 'artifacts',
     tile: 'fit',
   }
 
@@ -128,10 +129,6 @@
       run: () => onpick(hit),
     }
   }
-
-  onMount(() => {
-    inputEl?.focus()
-  })
 
   $effect(() => {
     const q = commandMode ? '' : text
@@ -148,6 +145,7 @@
       return
     }
     loading = true
+    hits = []
     debounceTimer = setTimeout(() => {
       debounceTimer = null
       search(q)
@@ -172,8 +170,8 @@
   })
 
   $effect(() => {
-    const el = listEl?.querySelector<HTMLElement>(`[data-index="${active}"]`)
-    el?.scrollIntoView({ block: 'nearest' })
+    if (listEl && active === 0) listEl.scrollTop = 0
+    else listEl?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' })
   })
 
   function move(delta: number): void {
@@ -181,6 +179,7 @@
   }
 
   function handleInputKeydown(event: KeyboardEvent): void {
+    if (event.isComposing) return
     const ctrl = event.ctrlKey && !event.metaKey && !event.altKey
     let handled = true
     if (event.key === 'ArrowDown' || (ctrl && event.key === 'n')) move(1)
@@ -197,21 +196,18 @@
   }
 </script>
 
-<button type="button" class="scrim" aria-label="Close command palette" tabindex="-1" onclick={onclose}></button>
-
-<div class="shell">
-  <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+<Modal label="Command palette" placement="top" {onclose}>
+  <div class="palette">
     <div class="search-row">
       <span class={['search-icon', commandMode && 'cmd']} aria-hidden="true">
-        {#if commandMode}<span class="cmd-glyph">›</span>{:else}<Icon name="search" size={16} />{/if}
+        {#if commandMode}<span class="cmd-glyph">&gt;</span>{:else}<Icon name="search" size={19} />{/if}
       </span>
       <input
         class="search-input"
         type="text"
         bind:value={query}
-        bind:this={inputEl}
         onkeydown={handleInputKeydown}
-        placeholder="Jump to a tile, search the project, or type › for commands"
+        placeholder="Search tiles, pages, and commands"
         aria-label="Search workspace"
         aria-controls="palette-results"
         aria-activedescendant={activeItem ? `palette-item-${active}` : undefined}
@@ -221,6 +217,9 @@
         spellcheck="false"
       />
       {#if loading}<span class="spinner" aria-label="Searching" role="status"></span>{/if}
+      <Button size="compact" variant="ghost" aria-label="Close command palette" title="Close (Esc)" onclick={onclose}>
+        <Icon name="close" size={17} />
+      </Button>
     </div>
 
     <div class="results" id="palette-results" role="listbox" bind:this={listEl}>
@@ -247,7 +246,7 @@
             if (activeIndex !== index) activeIndex = index
           }}
         >
-          <span class="row-icon"><Icon name={item.icon} size={14} /></span>
+          <span class="row-icon"><Icon name={item.icon} size={17} /></span>
           <span class="row-title">{item.title}</span>
           {#if item.sub}<span class="row-sub">{item.sub}</span>{/if}
           {#if item.keys}
@@ -261,47 +260,17 @@
       <span><kbd>↑</kbd><kbd>↓</kbd> move</span>
       <span><kbd>↵</kbd> {activeItem?.revealable ? 'focus' : 'open'}</span>
       {#if activeItem?.revealable}<span><kbd>⇧</kbd><kbd>↵</kbd> show on canvas</span>{/if}
-      <span class="footer-end"><kbd>›</kbd> commands</span>
+      <span class="footer-end"><kbd>&gt;</kbd> commands</span>
     </div>
   </div>
-</div>
+</Modal>
 
 <style>
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: var(--z-overlay);
-    padding: 0;
-    border: 0;
-    background: var(--scrim);
-    cursor: default;
-    animation: fade var(--dur) var(--ease-out);
-  }
-
-  .shell {
-    position: fixed;
-    inset: 0;
-    z-index: calc(var(--z-overlay) + 10);
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 14vh 12px 12px;
-    pointer-events: none;
-  }
-
   .palette {
-    pointer-events: auto;
-    width: min(620px, 100%);
-    max-height: min(66dvh, 540px);
+    width: min(620px, calc(100vw - 32px));
+    max-height: min(75dvh, 570px);
     display: flex;
     flex-direction: column;
-    background: var(--surface-raised);
-    border-radius: var(--r-xl);
-    box-shadow: var(--shadow-pop);
-    overflow: hidden;
-    color: var(--text);
-    animation: rise var(--dur-slow) var(--ease-out);
-    transform-origin: 50% 0;
   }
 
   .search-row {
@@ -310,7 +279,7 @@
     align-items: center;
     gap: 10px;
     padding: 0 16px;
-    height: 52px;
+    height: 58px;
     flex: none;
     border-bottom: 1px solid var(--border);
   }
@@ -318,7 +287,7 @@
   .search-icon {
     color: var(--muted);
     display: inline-flex;
-    width: 16px;
+    width: 19px;
     justify-content: center;
     flex: none;
   }
@@ -361,19 +330,17 @@
 
   .results {
     overflow-y: auto;
-    padding: 4px 6px 6px;
+    padding: 4px 8px 8px;
     flex: 1 1 auto;
     min-height: 48px;
     overscroll-behavior: contain;
   }
 
   .section {
-    padding: 10px 10px 4px;
-    font-size: var(--fs-2xs);
+    padding: 12px 10px 6px;
+    font-size: var(--fs-sm);
     font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.09em;
-    color: var(--faint);
+    color: var(--muted);
   }
 
   .status {
@@ -390,7 +357,7 @@
   .row {
     position: relative;
     width: 100%;
-    height: 34px;
+    height: 39px;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -405,19 +372,8 @@
   }
 
   .row.active {
-    background: var(--active);
+    background: var(--accent-soft);
     color: var(--text);
-  }
-
-  .row.active::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    top: 9px;
-    bottom: 9px;
-    width: 2px;
-    border-radius: 2px;
-    background: var(--accent);
   }
 
   .row-icon {
@@ -427,7 +383,7 @@
   }
 
   .row.active .row-icon {
-    color: var(--text);
+    color: var(--accent);
   }
 
   .row-title {
@@ -444,9 +400,8 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    font-family: var(--mono);
-    font-size: var(--fs-xs);
-    color: var(--faint);
+    font-size: var(--fs-sm);
+    color: var(--muted);
   }
 
   .row-keys {
@@ -460,11 +415,12 @@
     display: flex;
     align-items: center;
     gap: 14px;
-    padding: 8px 14px;
+    padding: 11px 16px;
     flex: none;
     border-top: 1px solid var(--border);
-    font-size: var(--fs-xs);
-    color: var(--faint);
+    background: var(--surface);
+    font-size: var(--fs-sm);
+    color: var(--muted);
   }
 
   .footer kbd {
@@ -475,19 +431,6 @@
     margin-left: auto;
   }
 
-  @keyframes rise {
-    from {
-      opacity: 0;
-      transform: translateY(-6px) scale(0.985);
-    }
-  }
-
-  @keyframes fade {
-    from {
-      opacity: 0;
-    }
-  }
-
   @keyframes spin {
     to {
       transform: rotate(360deg);
@@ -495,9 +438,23 @@
   }
 
   @media (max-width: 560px) {
+    .palette {
+      width: calc(100vw - 20px);
+      max-height: calc(100dvh - 28px);
+    }
+
     .row-sub,
     .footer {
       display: none;
+    }
+
+    .search-row {
+      gap: 6px;
+      padding-inline: 12px;
+    }
+
+    .search-input {
+      font-size: 14px;
     }
   }
 </style>

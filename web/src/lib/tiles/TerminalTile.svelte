@@ -1,302 +1,107 @@
+<script lang="ts" module>
+  import { trackKeyboardLayout } from '../ghostty/keyboardLayout'
+  let mounted = 0
+  let stopKeyboardTracking: () => void
+</script>
+
 <script lang="ts">
-  import { Terminal } from '@xterm/xterm'
-  import { FitAddon } from '@xterm/addon-fit'
-  import { WebglAddon } from '@xterm/addon-webgl'
-  import '@xterm/xterm/css/xterm.css'
-  import { untrack } from 'svelte'
+  import { get } from 'svelte/store'
   import type { Tile } from '../../../../packages/shared'
-  import { TERMINAL_THEME } from '../design/palette'
-  import { onAgent, sendAgent } from '../store'
+  import type { GhosttyTerminalSurface } from '../ghostty/surface'
+  import { readTerminalTheme } from '../design/palette'
+  import { theme } from '../design/theme'
+  import { notify, onAgent, sendAgent } from '../store'
 
-  interface Props {
-    tile: Tile
-    focused?: boolean
-    zoom?: number
-  }
-
-  let { tile, focused = false, zoom = 1 }: Props = $props()
-
-  interface ActiveTerminal {
-    setHot(hot: boolean): void
-    resize(): void
-  }
-
-  let host = $state<HTMLDivElement | null>(null)
-  let active: ActiveTerminal | null = null
+  let { tile }: { tile: Tile } = $props()
+  const sessionId = $derived(tile.target_ref)
+  let host: HTMLDivElement
+  let failure = $state('')
 
   $effect(() => {
-    const el = host
-    const id = tile.target_ref
-    if (!el || !id) return
-
-    const initialHot = untrack(() => focused || zoom >= 0.75)
+    const id = sessionId
+    if (!id) return
+    if (mounted++ === 0) stopKeyboardTracking = trackKeyboardLayout()
+    const mount = host
     let disposed = false
-    let currentHot = false
-    let webgl: WebglAddon | null = null
-    let writeRaf: number | null = null
-    let fitRaf: number | null = null
-    let flushTimer: number | null = null
-    const pending: string[] = []
+    let surface: GhosttyTerminalSurface | undefined
+    let unsubscribe: (() => void) | undefined
+    let unsubscribeTheme: (() => void) | undefined
+    let observer: IntersectionObserver | undefined
+    const input = (text: string) => sendAgent(id, { type: 'input', text })
+    failure = ''
 
-    const term = new Terminal({
-      fontFamily: '"JetBrains Mono", "Iosevka Term", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-      fontSize: 12.5,
-      lineHeight: 1.3,
-      letterSpacing: 0,
-      cursorBlink: false,
-      cursorStyle: 'bar',
-      scrollback: 5000,
-      convertEol: false,
-      allowProposedApi: true,
-      theme: TERMINAL_THEME,
-    })
-    const fit = new FitAddon()
-    term.loadAddon(fit)
-    term.open(el)
-
-    const flush = (): void => {
-      if (writeRaf !== null) {
-        cancelAnimationFrame(writeRaf)
-        writeRaf = null
-      }
-      if (flushTimer !== null) {
-        clearTimeout(flushTimer)
-        flushTimer = null
-      }
-      if (disposed || pending.length === 0) return
-      const chunk = pending.join('')
-      pending.length = 0
-      term.write(chunk)
-    }
-
-    const enqueue = (data: string): void => {
-      if (disposed || !data) return
-      pending.push(data)
-      if (pending.length > 512) {
-        const merged = pending.join('')
-        pending.length = 0
-        pending.push(merged)
-      }
-      if (currentHot) {
-        if (writeRaf === null) {
-          writeRaf = requestAnimationFrame(() => {
-            writeRaf = null
-            flush()
-          })
-        }
-      } else if (flushTimer === null) {
-        // Cold/zoomed-out terminals batch output instead of repainting per chunk.
-        flushTimer = window.setTimeout(() => {
-          flushTimer = null
-          flush()
-        }, 120)
-      }
-    }
-
-    const applyHot = (hot: boolean): void => {
+    async function start() {
+      const [{ GhosttyTerminalSurface }, { isTerminalUrl }] = await Promise.all([
+        import('../ghostty/surface'), import('../ghostty/links'),
+      ])
       if (disposed) return
-      try {
-        if (hot && !webgl) {
-          const addon = new WebglAddon()
-          addon.onContextLoss(() => {
-            if (disposed) return
-            if (webgl === addon) webgl = null
-            try {
-              addon.dispose()
-            } catch {
-              // context already lost
-            }
-            try {
-              term.options.cursorBlink = false
-            } catch {
-              // terminal disposed
-            }
-          })
-          term.loadAddon(addon)
-          webgl = addon
-        } else if (!hot && webgl) {
-          const stale = webgl
-          webgl = null
-          try {
-            stale.dispose()
-          } catch {
-            // already disposed
+      const initial = get(theme)
+      let replaying = true
+      const term = await GhosttyTerminalSurface.create(mount, {
+        theme: readTerminalTheme(initial),
+        font: { size: 13, family: 'JetBrains Mono, Iosevka Term, SFMono-Regular, Menlo, Consolas, Liberation Mono' },
+        onData: input,
+        onBinary: text => sendAgent(id, { type: 'input', text, binary: true }),
+        onReply: data => { if (!replaying) input(data) },
+        onResize: (cols, rows) => { if (!disposed) sendAgent(id, { type: 'resize', cols, rows }) },
+        onSelectionChange: () => mount.toggleAttribute('data-selection', !!surface?.hasSelection()),
+        beforeKey: e => !e.defaultPrevented,
+        canActivateLink: isTerminalUrl,
+        onLinkActivate: url => { if (isTerminalUrl(url)) window.open(url, '_blank', 'noopener,noreferrer') },
+        onContextMenu: e => {
+          e.preventDefault()
+          if (!surface) return
+          if (surface.hasSelection()) {
+            void navigator.clipboard.writeText(surface.getSelection()).catch(() => notify('Could not copy selection'))
+          } else {
+            void surface.pasteFromClipboard(() => navigator.clipboard.readText()).catch(() => notify('Clipboard access denied'))
           }
-        }
-      } catch {
-        webgl = null
-      }
-      currentHot = hot
-      try {
-        term.options.cursorBlink = hot
-        if (hot) term.refresh(0, Math.max(0, term.rows - 1))
-      } catch {
-        // terminal disposed
-      }
-      flush()
-    }
-
-    const resizeNow = (): void => {
-      if (disposed || !el || el.clientWidth === 0 || el.clientHeight === 0) return
-      try {
-        fit.fit()
-      } catch {
-        // container not measurable yet
-      }
-    }
-
-    const scheduleFit = (): void => {
-      if (disposed) return
-      if (fitRaf !== null) cancelAnimationFrame(fitRaf)
-      fitRaf = requestAnimationFrame(() => {
-        fitRaf = null
-        resizeNow()
+        },
       })
+      if (disposed) { term.dispose(); return }
+      surface = term
+      unsubscribe = onAgent(id, event => {
+        if (event.type === 'TerminalOutput') term.write(event.data)
+      })
+      replaying = false
+      let mode = initial
+      unsubscribeTheme = theme.subscribe(next => {
+        if (next !== mode) {
+          mode = next
+          term.setTheme(readTerminalTheme(mode))
+        }
+      })
+      observer = new IntersectionObserver(([entry]) => term.setVisible(entry.isIntersecting))
+      observer.observe(mount)
     }
-
-    const dataSub = term.onData((data) => {
-      if (!disposed) sendAgent(id, { type: 'input', text: data })
+    void start().catch(error => {
+      if (!disposed) failure = `Could not open terminal: ${error instanceof Error ? error.message : error}`
     })
-    const resizeSub = term.onResize(({ cols, rows }) => {
-      if (!disposed) sendAgent(id, { type: 'resize', cols, rows })
-    })
-
-    const observer = new ResizeObserver(() => scheduleFit())
-    observer.observe(el)
-
-    currentHot = initialHot
-    try {
-      term.options.cursorBlink = initialHot
-    } catch {
-      // ignore
-    }
-
-    const initialFrame = requestAnimationFrame(() => {
-      if (disposed) return
-      resizeNow()
-      applyHot(untrack(() => focused || zoom >= 0.75))
-      sendAgent(id, { type: 'resize', cols: term.cols, rows: term.rows })
-    })
-
-    const unsubscribe = onAgent(id, (event) => {
-      if (event.type === 'TerminalOutput') enqueue(event.data)
-    })
-
-    const handle: ActiveTerminal = {
-      setHot: applyHot,
-      resize: scheduleFit,
-    }
-    active = handle
-
     return () => {
       disposed = true
-      unsubscribe()
-      observer.disconnect()
-      cancelAnimationFrame(initialFrame)
-      if (writeRaf !== null) cancelAnimationFrame(writeRaf)
-      if (fitRaf !== null) cancelAnimationFrame(fitRaf)
-      if (flushTimer !== null) clearTimeout(flushTimer)
-      dataSub.dispose()
-      resizeSub.dispose()
-      if (webgl) {
-        const stale = webgl
-        webgl = null
-        try {
-          stale.dispose()
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        term.dispose()
-      } catch {
-        // ignore
-      }
-      if (active === handle) active = null
-      try {
-        el.replaceChildren()
-      } catch {
-        // ignore
-      }
+      observer?.disconnect()
+      unsubscribe?.()
+      unsubscribeTheme?.()
+      surface?.dispose()
+      if (--mounted === 0) stopKeyboardTracking()
     }
-  })
-
-  $effect(() => {
-    const hot = focused || zoom >= 0.75
-    active?.setHot(hot)
   })
 </script>
 
-<div class="terminal-tile {focused ? 'is-focused' : ''}">
-  <div class="terminal-host" bind:this={host} role="group" aria-label={tile.target_ref ? `Terminal session ${tile.target_ref}` : 'Terminal'}></div>
-  {#if !tile.target_ref}
-    <div class="terminal-empty">
-      <span class="terminal-prompt" aria-hidden="true">$</span>
-      <span>No terminal session attached</span>
-    </div>
+<div class="terminal-tile">
+  <div class="terminal-host" bind:this={host} role="group" aria-label={sessionId ? `Terminal session ${sessionId}` : 'Terminal'}></div>
+  {#if failure || !sessionId}
+    <div class="terminal-empty">{failure || 'No terminal session attached'}</div>
   {/if}
 </div>
 
 <style>
-  .terminal-tile {
-    position: relative;
-    width: 100%;
-    height: 100%;
-    min-width: 0;
-    min-height: 0;
-    display: flex;
-    overflow: hidden;
-    background: var(--bg);
-  }
-
-  .terminal-host {
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    height: 100%;
-    padding: 8px 4px 4px 10px;
-    overflow: hidden;
-  }
-
-  .terminal-tile.is-focused .terminal-host {
-    padding: 20px 12px 12px 24px;
-  }
-
-  .terminal-host :global(.xterm) {
-    height: 100%;
-    width: 100%;
-    background: var(--bg);
-  }
-
-  .terminal-host :global(.xterm-viewport) {
-    background-color: var(--bg) !important;
-    scrollbar-width: thin;
-    scrollbar-color: var(--border-strong) transparent;
-  }
-
-  .terminal-host :global(.xterm-screen canvas) {
-    image-rendering: auto;
-  }
-
-  .terminal-tile:not(.is-focused) .terminal-host :global(.xterm-cursor-layer),
-  .terminal-tile:not(.is-focused) .terminal-host :global(.xterm-cursor) {
-    animation: none !important;
-  }
-
-  .terminal-empty {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    color: var(--muted);
-    font-family: var(--mono);
-    font-size: var(--fs-sm);
-    pointer-events: none;
-  }
-
-  .terminal-prompt {
-    color: var(--accent);
-  }
+  .terminal-tile { position: relative; width: 100%; height: 100%; background: var(--bg); overflow: hidden; }
+  .terminal-host { position: relative; width: 100%; height: 100%; overflow: hidden; }
+  .terminal-host :global(canvas) { display: block; width: 100%; height: 100%; cursor: text; }
+  .terminal-host :global(.sr-only) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: -1px; }
+  .terminal-host :global([role=scrollbar]) { position: absolute; inset: 4px 1px 4px auto; width: 9px; touch-action: none; }
+  .terminal-host :global([role=scrollbar] > div) { position: absolute; inset: 0 1px auto; border-radius: 5px; background: var(--border-strong); }
+  .terminal-host :global([role=scrollbar]:hover > div) { background: var(--muted); }
+  .terminal-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 12px; color: var(--muted); font: var(--fs-sm) var(--mono); overflow-wrap: anywhere; }
 </style>

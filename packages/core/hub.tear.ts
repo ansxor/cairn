@@ -111,6 +111,7 @@ interface CanvasView {
   name: string
   viewport: Canvas['viewport']
   tiles: Canvas['tiles']
+  groups: Canvas['groups']
 }
 
 interface Snap {
@@ -200,6 +201,7 @@ const canvasView = (canvas: Canvas): CanvasView => ({
   name: canvas.name,
   viewport: canvas.viewport,
   tiles: canvas.tiles.map((tile) => ({ ...tile })),
+  groups: canvas.groups.map((group) => ({ ...group })),
 })
 
 function applyAction(app: App, action: Act): unknown {

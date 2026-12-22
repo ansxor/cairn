@@ -7,26 +7,43 @@
   are desaturated so a canvas of twenty tiles still reads as calm.
 */
 
+:is(.agent-reply, .tool-call) :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-deletion) {
+  color: color-mix(in oklab, var(--accent) 80%, var(--text));
+}
+:is(.agent-reply, .tool-call) :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--ok); }
+:is(.agent-reply, .tool-call) :is(.hljs-title, .hljs-type, .hljs-name, .hljs-attr, .hljs-section) { color: var(--info); }
+:is(.agent-reply, .tool-call) :is(.hljs-number, .hljs-symbol, .hljs-built_in) { color: var(--warn); }
+:is(.agent-reply, .tool-call) :is(.hljs-comment, .hljs-meta, .hljs-quote) { color: var(--muted); }
+
+.tool-call .hljs-keyword { color: light-dark(#0000cd, #cba6f7); }
+.tool-call .hljs-string { color: light-dark(#a31515, #a6e3a1); }
+.tool-call .hljs-title { color: light-dark(#795e26, #f9e2af); }
+.tool-call .hljs-type { color: light-dark(#1b7791, #89dceb); }
+.tool-call .hljs-variable { color: light-dark(#001080, #89b4fa); }
+
 :root {
   color-scheme: dark;
 
   --bg: #0a0a0c;
-  --surface-sunken: #0d0d10;
-  --surface: #111114;
-  --surface-raised: #141418;
-  --surface-2: #17171b;
-  --surface-3: #1d1d22;
+  --surface-sunken: #101013;
+  --surface: #151518;
+  --surface-raised: #1c1c20;
+  --surface-2: #202024;
+  --surface-3: #2a2a30;
   --scrim: rgb(4 4 6 / 0.66);
+  --on-scrim: #f8f8f8;
 
-  --border-faint: #19191e;
-  --border: #232329;
-  --border-strong: #33333b;
+  --border-faint: #232328;
+  --border: #2f2f36;
+  --border-strong: #45454e;
+  --canvas-dot: rgb(248 248 248 / 0.115);
+  --canvas-link: rgb(248 248 248 / 0.16);
 
   --text: #e6e6eb;
   --text-bright: #ffffff;
   --text-2: #b6b6bf;
-  --muted: #84848f;
-  --faint: #55555e;
+  --muted: #a0a0ac;
+  --faint: #82828e;
 
   --accent: #ec4899;
   --accent-hover: #f163ab;
@@ -71,12 +88,58 @@
   --shadow-tile: 0 1px 0 rgb(255 255 255 / 0.025) inset, 0 14px 34px -18px rgb(0 0 0 / 0.95);
   --shadow-lift: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 26px 60px -22px rgb(0 0 0 / 0.95);
   --shadow-pop: 0 28px 80px -24px rgb(0 0 0 / 0.9), 0 0 0 1px var(--border);
+  --shadow-drag: 0 34px 70px -24px rgb(0 0 0 / 0.95);
+  --shadow-art: 0 6px 18px rgb(0 0 0 / 0.35);
+  --shadow-art-selected: 0 8px 22px rgb(0 0 0 / 0.45);
 
   --z-chrome: 50;
   --z-focus: 1000;
   --z-focus-chrome: 1200;
   --z-overlay: 1500;
   --z-toast: 1700;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: #f8f8f8;
+  --surface-sunken: #f7f7f9;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-2: #f1f1f4;
+  --surface-3: #e8e8ec;
+  --scrim: rgb(16 16 24 / 0.45);
+
+  --border-faint: #ededf0;
+  --border: #dedee4;
+  --border-strong: #c5c5ce;
+  --canvas-dot: rgb(32 32 48 / 0.15);
+  --canvas-link: rgb(32 32 48 / 0.28);
+
+  --text: #181820;
+  --text-bright: #000000;
+  --text-2: #383840;
+  --muted: #585868;
+  --faint: #707080;
+
+  --accent: #c41c61;
+  --accent-hover: #ad1352;
+  --on-accent: #ffffff;
+
+  --ok: #107040;
+  --warn: #885808;
+  --danger: #c02838;
+  --info: #3060c0;
+
+  --hover: rgb(16 16 24 / 0.05);
+  --active: rgb(16 16 24 / 0.09);
+
+  --shadow-tile: 0 2px 4px -2px rgb(24 24 32 / 0.09), 0 8px 22px -12px rgb(24 24 32 / 0.16);
+  --shadow-lift: 0 3px 6px -3px rgb(24 24 32 / 0.1), 0 18px 44px -17px rgb(24 24 32 / 0.22);
+  --shadow-pop: 0 12px 36px -10px rgb(24 24 32 / 0.17), 0 3px 7px -2px rgb(24 24 32 / 0.06);
+  --shadow-drag: 0 34px 70px -24px rgb(24 24 32 / 0.4);
+  --shadow-art: 0 6px 18px rgb(24 24 32 / 0.22);
+  --shadow-art-selected: 0 8px 22px rgb(24 24 32 / 0.3);
 }
 
 html,

@@ -1,4 +1,5 @@
 import { get, writable, type Writable } from 'svelte/store'
+import { SvelteSet } from 'svelte/reactivity'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import {
@@ -6,6 +7,7 @@ import {
   ServerEventSchema,
   type AgentCommand,
   type AgentEvent,
+  type CanvasGroup,
   type ClientEvent,
   type ProjectState,
   type SearchHit,
@@ -28,6 +30,15 @@ export type ConnectionStatus = 'connecting' | 'online' | 'offline'
 export interface Notice {
   id: number
   message: string
+  kind: 'error' | 'info' | 'success'
+}
+
+export interface JobNotice {
+  id: number
+  workstreamId: string
+  child?: string
+  summary?: string
+  status: 'Finished' | 'Failed' | 'Aborted'
 }
 
 export interface FocusRequest {
@@ -38,6 +49,7 @@ export interface FocusRequest {
 export const state: Writable<ProjectState | null> = writable(null)
 export const connection: Writable<ConnectionStatus> = writable('connecting')
 export const notice: Writable<Notice | null> = writable(null)
+export const jobNotices = writable<JobNotice[]>([])
 export const focusRequest: Writable<FocusRequest | null> = writable(null)
 
 let noticeSeq = 0
@@ -48,12 +60,24 @@ let refreshPromise: Promise<void> | null = null
 let refreshAgain = false
 let tileWriteSeq = 0
 const tileWriteVersion = new Map<string, number>()
+let groupWriteSeq = 0
+const groupWriteVersion = new Map<string, number>()
+const groupWriteQueues = new Map<string, Promise<unknown>>()
+let pendingGroupWrites = 0
+let refreshAfterGroups = false
 let socket: WebSocket | null = null
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let reconnectAttempts = 0
 const outbox: ClientEvent[] = []
 const agentBuffers = new Map<string, AgentEvent[]>()
+const sessionStarts = new Map<string, Extract<AgentEvent, { type: 'SessionStart' }>>()
+const agentStates = new Map<string, Extract<AgentEvent, { type: 'AgentState' }>>()
 const agentListeners = new Map<string, Set<(event: AgentEvent) => void>>()
+export const liveSessions = new SvelteSet<string>()
+export const transcriptUpdate = writable<Extract<ServerEvent, { type: 'transcript' }>>()
+export const handoffUpdate = writable<Extract<ServerEvent, { type: 'handoff' }>>()
+const workingAgents = new Set<string>()
+const finishedChildren = new Map<string, Set<string>>()
 const AGENT_BUFFER_LIMIT = 1000
 const OUTBOX_LIMIT = 200
 
@@ -63,8 +87,8 @@ export function errorMessage(error: unknown): string {
   return 'Unexpected error'
 }
 
-export function notify(message: string): void {
-  notice.set({ id: ++noticeSeq, message })
+export function notify(message: string, kind: Notice['kind'] = 'error'): void {
+  notice.set({ id: ++noticeSeq, message, kind })
 }
 
 export function api<T>(path: string, method: string = 'GET', body?: unknown): Promise<T> {
@@ -122,6 +146,7 @@ function applyRemoteState(next: ProjectState): void {
       ...next.canvas,
       viewport: normalizeViewport(next.canvas.viewport),
       tiles: Array.isArray(next.canvas.tiles) ? next.canvas.tiles : [],
+      groups: Array.isArray(next.canvas.groups) ? next.canvas.groups : [],
     },
   }
   if (get(state) === null) liveViewport = normalized.canvas.viewport
@@ -141,13 +166,21 @@ export function refresh(): Promise<void> {
     refreshAgain = true
     return refreshPromise
   }
+  if (pendingGroupWrites > 0) {
+    refreshAfterGroups = true
+    return Promise.resolve()
+  }
   const run = (async () => {
     do {
       refreshAgain = false
       const startedEpoch = localEpoch
+      const startedWithPendingGroups = pendingGroupWrites > 0
       const raw = await api<unknown>('/api/state')
       const next = decodeProjectState(raw)
-      if (localEpoch === startedEpoch) {
+      if (startedWithPendingGroups || pendingGroupWrites > 0) {
+        if (pendingGroupWrites > 0) refreshAfterGroups = true
+        else if (!refreshAgain) scheduleRefresh(80)
+      } else if (localEpoch === startedEpoch) {
         applyRemoteState(next)
       } else if (!refreshAgain) {
         scheduleRefresh(80)
@@ -209,6 +242,136 @@ export function getTile(id: string): Tile | undefined {
   return current?.canvas.tiles.find((tile) => tile.id === id)
 }
 
+function mergeGroupLocal(group: CanvasGroup): void {
+  localEpoch++
+  state.update((current) => {
+    if (!current) return current
+    const groups = (current.canvas.groups ?? []).slice()
+    const index = groups.findIndex((entry) => entry.id === group.id)
+    if (index >= 0) groups[index] = group
+    else groups.push(group)
+    return { ...current, canvas: { ...current.canvas, groups } }
+  })
+}
+
+function removeGroupLocal(id: string): void {
+  localEpoch++
+  state.update((current) => {
+    if (!current) return current
+    const groups = (current.canvas.groups ?? []).filter((group) => group.id !== id)
+    if (groups.length === (current.canvas.groups ?? []).length) return current
+    return { ...current, canvas: { ...current.canvas, groups } }
+  })
+}
+
+export function getGroup(id: string): CanvasGroup | undefined {
+  const current = get(state)
+  return current?.canvas.groups?.find((group) => group.id === id)
+}
+
+function queueGroupWrite<T>(id: string, operation: () => Promise<T>): Promise<T> {
+  pendingGroupWrites++
+  const previous = groupWriteQueues.get(id) ?? Promise.resolve()
+  const next = previous.catch(() => undefined).then(operation)
+  const tail = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  groupWriteQueues.set(id, tail)
+  void tail.finally(() => {
+    if (groupWriteQueues.get(id) === tail) groupWriteQueues.delete(id)
+    pendingGroupWrites--
+    if (pendingGroupWrites === 0 && refreshAfterGroups) {
+      refreshAfterGroups = false
+      scheduleRefresh(0)
+    }
+  })
+  return next
+}
+
+export function saveGroup(group: CanvasGroup, tileIds?: string[]): Promise<CanvasGroup> {
+  const current = get(state)
+  const previousGroup = current?.canvas.groups?.find((entry) => entry.id === group.id)
+  const movingIds = tileIds ? Array.from(new Set(tileIds)) : null
+  const movingSet = movingIds ? new Set(movingIds) : null
+  const previousTiles =
+    current && movingSet
+      ? current.canvas.tiles.filter((tile) => movingSet.has(tile.id))
+      : []
+  const write = ++groupWriteSeq
+  groupWriteVersion.set(group.id, write)
+  if (previousGroup && movingIds && movingSet) {
+    const memberSet = movingSet
+    const dx = group.x - previousGroup.x
+    const dy = group.y - previousGroup.y
+    localEpoch++
+    state.update((currentState) => {
+      if (!currentState) return currentState
+      const groups = (currentState.canvas.groups ?? []).slice()
+      const index = groups.findIndex((entry) => entry.id === group.id)
+      if (index >= 0) groups[index] = group
+      else groups.push(group)
+      const tiles =
+        (dx !== 0 || dy !== 0) && memberSet.size > 0
+          ? currentState.canvas.tiles.map((tile) =>
+              memberSet.has(tile.id) ? { ...tile, x: tile.x + dx, y: tile.y + dy } : tile,
+            )
+          : currentState.canvas.tiles
+      return { ...currentState, canvas: { ...currentState.canvas, groups, tiles } }
+    })
+  } else {
+    mergeGroupLocal(group)
+  }
+  return queueGroupWrite(group.id, () =>
+    api<CanvasGroup>('/api/groups', 'PUT', movingIds ? { group, tileIds: movingIds } : { group }),
+  )
+    .then((saved) => {
+      const final = saved && typeof saved.id === 'string' ? saved : group
+      if (groupWriteVersion.get(group.id) === write) mergeGroupLocal(final)
+      return final
+    })
+    .catch((error: unknown) => {
+      if (groupWriteVersion.get(group.id) === write) {
+        if (previousGroup) mergeGroupLocal(previousGroup)
+        else removeGroupLocal(group.id)
+        if (previousGroup && previousTiles.length) {
+          localEpoch++
+          state.update((currentState) => {
+            if (!currentState) return currentState
+            const restore = new Map(previousTiles.map((tile) => [tile.id, tile]))
+            return {
+              ...currentState,
+              canvas: {
+                ...currentState.canvas,
+                tiles: currentState.canvas.tiles.map((tile) => restore.get(tile.id) ?? tile),
+              },
+            }
+          })
+        }
+      }
+      throw error
+    })
+    .finally(() => {
+      if (groupWriteVersion.get(group.id) === write) groupWriteVersion.delete(group.id)
+    })
+}
+
+export function deleteGroup(id: string): Promise<void> {
+  const previous = getGroup(id)
+  const write = ++groupWriteSeq
+  groupWriteVersion.set(id, write)
+  removeGroupLocal(id)
+  return queueGroupWrite(id, () => api<void>(`/api/groups/${encodeURIComponent(id)}`, 'DELETE'))
+    .then(() => undefined)
+    .catch((error: unknown) => {
+      if (groupWriteVersion.get(id) === write && previous) mergeGroupLocal(previous)
+      throw error
+    })
+    .finally(() => {
+      if (groupWriteVersion.get(id) === write) groupWriteVersion.delete(id)
+    })
+}
+
 function nextTileId(): string {
   const cryptoObj = globalThis.crypto as Crypto | undefined
   const random =
@@ -228,17 +391,20 @@ function viewScreenSize(): { w: number; h: number } {
   return { w: 1280, h: 800 }
 }
 
-function buildLocalTile(
+export function buildLocalTile(
   current: ProjectState,
   kind: TileKind,
   targetRef: string,
   overrides: Partial<Pick<Tile, 'w' | 'h' | 'minimized'>> = {},
+  center?: { x: number; y: number },
 ): Tile {
   const baseSize = defaultTileSize(kind)
   const w = Math.max(120, overrides.w ?? baseSize.w)
   const h = Math.max(80, overrides.h ?? baseSize.h)
-  const screen = viewScreenSize()
-  const center = viewportCenterWorld(liveViewport, screen.w, screen.h)
+  if (!center) {
+    const screen = viewScreenSize()
+    center = viewportCenterWorld(liveViewport, screen.w, screen.h)
+  }
   const existing = current.canvas.tiles.map(tileRect)
   const spot = findFreeSpot(existing, { w, h }, center, { gap: 24, grid: GRID_SIZE })
   const topZ = current.canvas.tiles.reduce((max, tile) => Math.max(max, tile.z_index), 0)
@@ -339,14 +505,6 @@ export function openRef(raw: string): void {
   const target = resolveRef(ref)
   if (!target) return
 
-  if (target.kind === 'artboard' && target.targetRef.startsWith('art://')) {
-    const assetId = target.targetRef.slice('art://'.length)
-    if (assetId && typeof window !== 'undefined') {
-      window.open(`/api/assets/${encodeURIComponent(assetId)}`, '_blank', 'noopener,noreferrer')
-    }
-    return
-  }
-
   let tile = findTileForTarget(current.canvas.tiles, target)
   if (!tile && target.kind === 'agent') {
     tile = current.canvas.tiles.find(
@@ -367,15 +525,79 @@ export function openRef(raw: string): void {
   requestFocusTile(created.id)
 }
 
-function bufferAgentEvent(id: string, event: AgentEvent): void {
-  let events = agentBuffers.get(id)
-  if (!events) {
-    events = []
-    agentBuffers.set(id, events)
+function trackJob(id: string, event: AgentEvent, replay = false): void {
+  let status: JobNotice['status']
+  let summary: string | undefined
+  if (event.type === 'StatusChange') {
+    if (event.status === 'working') {
+      workingAgents.add(id)
+      return
+    }
+    if (event.status === 'exited') finishedChildren.delete(id)
+    if (!workingAgents.delete(id) || replay || (event.status !== 'idle' && event.status !== 'exited')) return
+    if (get(state)?.canvas.tiles.some(tile => tile.kind === 'terminal' && tile.target_ref === id)) return
+    if (event.detail === 'aborted' || event.detail === 'cancelled' || event.detail === 'discarded') status = 'Aborted'
+    else status = event.status === 'exited' && event.detail ? 'Failed' : 'Finished'
+    summary = agentBuffers.get(id)?.findLast(e => e.type === 'UserPrompt')?.text
+  } else if (event.type === 'Subagent') {
+    let finished = finishedChildren.get(id)
+    if (event.status === 'pending' || event.status === 'running') {
+      finished?.delete(event.id)
+      return
+    }
+    if (finished?.has(event.id)) return
+    if (!finished) {
+      finished = new Set()
+      finishedChildren.set(id, finished)
+    }
+    finished.add(event.id)
+    if (replay) return
+    status = event.status === 'completed' ? 'Finished' : event.status === 'failed' ? 'Failed' : 'Aborted'
+    summary = event.task
+    if (!summary) {
+      const prior = agentBuffers.get(id)?.findLast(e => e.type === 'Subagent' && e.id === event.id && e.task)
+      if (prior?.type === 'Subagent') summary = prior.task
+    }
+  } else {
+    if (event.type === 'TerminalOutput') workingAgents.delete(id)
+    return
   }
-  events.push(event)
-  if (events.length > AGENT_BUFFER_LIMIT) {
-    events.splice(0, events.length - AGENT_BUFFER_LIMIT)
+
+  const job: JobNotice = {
+    id: ++noticeSeq,
+    workstreamId: id,
+    child: event.type === 'Subagent' ? event.id : undefined,
+    summary: summary?.slice(0, 120).split('\n', 1)[0]?.trim(),
+    status,
+  }
+  jobNotices.update(current => [job, ...current.slice(0, 3)])
+}
+
+function bufferAgentEvent(id: string, event: AgentEvent): void {
+  if (event.type === 'StatusChange') {
+    if (event.status === 'exited') liveSessions.delete(id)
+    else liveSessions.add(id)
+  }
+  if (event.type === 'UserPrompt' && agentBuffers.get(id)?.some(e => e.type === 'UserPrompt' && e.id === event.id)) return
+  if (event.type === 'SessionStart') {
+    sessionStarts.set(id, event)
+    agentBuffers.delete(id)
+    agentStates.delete(id)
+    finishedChildren.delete(id)
+    workingAgents.delete(id)
+    liveSessions.delete(id)
+  } else if (event.type === 'AgentState') {
+    agentStates.set(id, event)
+  } else if (event.type !== 'ModelChoices' && event.type !== 'CommandChoices' && event.type !== 'AgentActionResult') {
+    let events = agentBuffers.get(id)
+    if (!events) {
+      events = []
+      agentBuffers.set(id, events)
+    }
+    events.push(event)
+    if (events.length > AGENT_BUFFER_LIMIT) {
+      events.splice(0, events.length - AGENT_BUFFER_LIMIT)
+    }
   }
   const listeners = agentListeners.get(id)
   if (!listeners) return
@@ -389,6 +611,8 @@ function bufferAgentEvent(id: string, event: AgentEvent): void {
 }
 
 export function onAgent(id: string, listener: (event: AgentEvent) => void): () => void {
+  const start = sessionStarts.get(id)
+  if (start) listener(start)
   const buffered = agentBuffers.get(id)
   if (buffered) {
     for (const event of buffered.slice()) {
@@ -397,6 +621,14 @@ export function onAgent(id: string, listener: (event: AgentEvent) => void): () =
       } catch (error) {
         console.error('Agent event listener failed', error)
       }
+    }
+  }
+  const state = agentStates.get(id)
+  if (state) {
+    try {
+      listener(state)
+    } catch (error) {
+      console.error('Agent event listener failed', error)
     }
   }
   let listeners = agentListeners.get(id)
@@ -414,6 +646,10 @@ export function onAgent(id: string, listener: (event: AgentEvent) => void): () =
 }
 
 export function sendAgent(id: string, command: AgentCommand): void {
+  if (command.type === 'input' && command.turn) {
+    const turn = command.turn
+    bufferAgentEvent(id, { type: 'UserPrompt', id: turn.id, text: turn.caption ?? command.text, attachments: turn.attachments })
+  }
   const event: ClientEvent = { type: 'agent', id, command }
   if (socket && socket.readyState === WebSocket.OPEN) {
     try {
@@ -441,7 +677,18 @@ function handleSocketMessage(data: unknown): void {
     scheduleRefresh(60)
     return
   }
-  if (event.type === 'agent') bufferAgentEvent(event.id, event.event)
+  if (event.type === 'handoff') {
+    handoffUpdate.set(event)
+    return
+  }
+  if (event.type === 'transcript') {
+    transcriptUpdate.set(event)
+    return
+  }
+  if (event.type === 'agent') {
+    trackJob(event.id, event.event, event.replay)
+    bufferAgentEvent(event.id, event.event)
+  }
 }
 
 function scheduleReconnect(): void {
@@ -497,7 +744,9 @@ function connectSocket(): void {
     handleSocketMessage(message.data)
   }
   next.onclose = () => {
-    if (socket === next) socket = null
+    if (socket !== next) return
+    socket = null
+    liveSessions.clear()
     connection.set('offline')
     scheduleReconnect()
   }

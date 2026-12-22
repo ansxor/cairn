@@ -1,4 +1,6 @@
+import { SvelteMap } from 'svelte/reactivity'
 import type { ProjectState, Tile, TileKind } from '../../../../packages/shared'
+import type { IconName } from './icons'
 import type { Rect } from './math'
 import { TILE_HEADER_H } from './math'
 import { ticketNumber } from './refs'
@@ -19,6 +21,7 @@ export const TILE_KINDS: readonly TileKindInfo[] = [
   { kind: 'timeline', label: 'Timeline', description: 'Unified fossil-style project history' },
   { kind: 'artboard', label: 'Artboard', description: 'Visual pinboard for reference art and screenshots' },
   { kind: 'board', label: 'Board', description: 'Shared inter-agent message channel' },
+  { kind: 'qcs', label: 'QCS chat', description: 'Follow a live SBS2 discussion from ContentAPI' },
 ]
 
 const DEFAULT_SIZES: Record<TileKind, { w: number; h: number }> = {
@@ -31,6 +34,7 @@ const DEFAULT_SIZES: Record<TileKind, { w: number; h: number }> = {
   timeline: { w: 680, h: 520 },
   artboard: { w: 720, h: 540 },
   board: { w: 560, h: 480 },
+  qcs: { w: 520, h: 540 },
 }
 
 export function defaultTileSize(kind: TileKind): { w: number; h: number } {
@@ -54,7 +58,10 @@ export function tileRect(tile: Tile): Rect {
 export interface TileMeta {
   label: string
   sub: string
+  mediaIcon?: IconName
 }
+
+export const mediaTitles = new SvelteMap<string, TileMeta>()
 
 export function tileMeta(tile: Tile, state: ProjectState): TileMeta {
   const ref = tile.target_ref
@@ -67,9 +74,12 @@ export function tileMeta(tile: Tile, state: ProjectState): TileMeta {
       }
     }
     case 'artboard': {
+      if (ref.startsWith('art://')) {
+        return mediaTitles.get(tile.id) ?? { label: 'File', sub: '', mediaIcon: 'page' }
+      }
       const page = state.pages.find((p) => p.slug === ref)
       return {
-        label: page?.title || (ref.startsWith('art://') ? ref.slice(6) : ref) || 'Artboard',
+        label: page?.title || ref || 'Artboard',
         sub: ref ? `artboard · ${ref}` : 'artboard',
       }
     }
@@ -89,7 +99,7 @@ export function tileMeta(tile: Tile, state: ProjectState): TileMeta {
       if (ws) {
         return {
           label: ws.name || ws.id,
-          sub: `agent · ${ws.status}${ws.branch ? ` · ${ws.branch}` : ''}`,
+          sub: `agent · ${ws.status}`,
         }
       }
       return { label: ref || 'Agent', sub: 'agent' }
@@ -124,6 +134,8 @@ export function tileMeta(tile: Tile, state: ProjectState): TileMeta {
         label: 'Timeline',
         sub: `${state.timeline.length} event${state.timeline.length === 1 ? '' : 's'}`,
       }
+    case 'qcs':
+      return { label: `QCS · #${ref.split('/').at(-1)}`, sub: URL.canParse(ref) ? new URL(ref).host : '' }
     case 'board':
       return {
         label: ref ? `Board · ${ref}` : 'Board',
@@ -140,19 +152,20 @@ export interface TileLink {
   kind: 'dep' | 'msg'
 }
 
+export type TileLinkPreviews = Readonly<Record<string, Rect>>
+
 function roundCoord(value: number): number {
   return Math.round(value * 10) / 10
 }
 
 export function computeTileLinks(
   state: ProjectState,
-  preview?: { tileId: string; rect: Rect } | null,
+  previews?: TileLinkPreviews | null,
 ): TileLink[] {
   const tiles = state.canvas.tiles
   if (!tiles.length) return []
 
-  const rectOf = (tile: Tile): Rect =>
-    preview && preview.tileId === tile.id ? preview.rect : tileRect(tile)
+  const rectOf = (tile: Tile): Rect => previews?.[tile.id] ?? tileRect(tile)
   const center = (tile: Tile): { x: number; y: number } => {
     const r = rectOf(tile)
     return { x: r.x + r.w / 2, y: r.y + r.h / 2 }
